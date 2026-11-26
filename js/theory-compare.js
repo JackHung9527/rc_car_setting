@@ -10,7 +10,8 @@
  *   g ±                      整體抓地：彎中車速 ±4%
  *   resp ±                   反應：入彎的轉向 ± 半格
  *   roll ±                   車體滾動：側傾 ±25%
- *   stab ±、brk ±            穩定（煞車穩定）：直線與入彎的車尾晃動
+ *   stab ±、brk ±            穩定（煞車穩定）：不穩定時入彎車尾多滑一點（不畫成左右晃，使用者 2026-11-27 說「還是會扭一下，很奇怪」）
+ * 所有傾向都沿著路線平滑（前後各約 1 m 的移動平均做兩次），車子是一條連續的弧線，不會在段落交界扭一下。
  * 每一段的格數只有方向，這裡讓格數越多偏得越多（4 格封頂），偏的幅度是示意。畫面下方寫明這一點。
  *
  * RCTheoryCompare.mount(tp) → 節點；沒有兩個以上調整方向的項目回傳 null。
@@ -60,16 +61,11 @@
   function frames(T, t) {
     var N = T.pts.length, ds = T.step;
     var grip = 1 + 0.04 * t.g;
-    var vcap = T.pts.map(function (p) { return Math.min(4.6, Math.sqrt(6.5 * grip / Math.max(0.05, Math.abs(p.k)))); });
-    var v = vcap.slice();
-    v[0] = Math.min(v[0], 4.2);
-    for (var i = 1; i < N; i++) v[i] = Math.min(v[i], Math.sqrt(v[i - 1] * v[i - 1] + 2 * 4 * ds));
-    for (i = N - 2; i >= 0; i--) v[i] = Math.min(v[i], Math.sqrt(v[i + 1] * v[i + 1] + 2 * 6 * ds));
     // 每一點的行車線偏移（左為正）與傾向
     var half = T.width / 2;
     // us／os：推頭（轉向減少）與轉向增加的格數，已經乘上彎的方向（左彎為正），左右彎交接時才會連續
     var line = T.pts.map(function () { return 0; }), tend = T.pts.map(function () { return 0; }), dirAt = T.pts.map(function () { return 0; });
-    var us = T.pts.map(function () { return 0; }), os = T.pts.map(function () { return 0; });
+    var us = T.pts.map(function () { return 0; }), os = T.pts.map(function () { return 0; }), wob = T.pts.map(function () { return 0; });
     // 行車線「外－內－外」：直線上先靠外側，彎中點切到內側（頂點），出彎回到外側；兩個彎相連（間隔不到 1 m，
     // 例如 S 彎）時從前一個頂點直接連到下一個頂點。控制點之間用 smoothstep 連起來，車子不會一下子橫移
     var ctrl = [], corners = [];
@@ -83,7 +79,9 @@
       var joinedPrev = prev && c.entry.s0 - prev.exit.s1 < 1, joinedNext = next && next.entry.s0 - c.exit.s1 < 1;
       if (!n) ctrl.push([0, outV]);
       if (!joinedPrev) ctrl.push([c.entry.s0, outV]);
-      ctrl.push([(c.mid.s0 + c.mid.s1) / 2, inV]);
+      // 彎中前 30% 到後 30% 都貼內側（不是只在正中間一個點），彎頂不會是一個尖角
+      var ml = c.mid.s1 - c.mid.s0;
+      ctrl.push([c.mid.s0 + 0.3 * ml, inV], [c.mid.s1 - 0.3 * ml, inV]);
       if (!joinedNext) ctrl.push([c.exit.s1, outV]);
       if (n === corners.length - 1) ctrl.push([T.length, outV]);
     });
@@ -112,30 +110,79 @@
       line[j] = lineAt(p.s);
       tend[j] = td / Math.max(1, ws);
       dirAt[j] = dir;
+      // 不穩定（stab−、brk−）：入彎那一段車尾多滑一點，方向和轉向增加一樣
+      var ent = 0;
+      T.phases.forEach(function (ph) { if (ph.kind === "entry") ent = Math.max(ent, smooth(ph.s0 - 0.5, ph.s0 + 0.5, p.s) * (1 - smooth(ph.s1 - 0.3, ph.s1 + 0.7, p.s))); });
+      wob[j] = ent * dir * (Math.max(0, -t.stab) + Math.max(0, -t.brk));
     });
+    // 沿著路線平滑：前後各 W 點（約 1 m）的移動平均，做兩次，傾向在段落交界不會突然變
+    function soften(arr) {
+      var W = Math.round(1 / ds);
+      for (var pass = 0; pass < 2; pass++) {
+        var acc = [0];
+        arr.forEach(function (x, j) { acc.push(acc[j] + x); });
+        arr = arr.map(function (x, j) { var a = Math.max(0, j - W), b = Math.min(N - 1, j + W); return (acc[b + 1] - acc[a]) / (b - a + 1); });
+      }
+      return arr;
+    }
+    us = soften(us); os = soften(os); wob = soften(wob);
+    // 行車線的偏移也平滑（只在「離中心線多遠」這個數字上做，點不會沿著路線前後滑），轉彎的快慢才是連續的
+    line = soften(soften(soften(soften(line))));
     // 推頭：行車線往彎外推（每格 9 cm）；轉向增加：往內收一點（每格 4 cm）
     var pos = T.pts.map(function (p, j) {
       var off = line[j] + us[j] * 0.09 + os[j] * 0.04;
       off = clamp(off, -half + 0.12, half - 0.12);
       return { x: p.x - Math.sin(p.h) * off, y: p.y + Math.cos(p.h) * off };
     });
-    var out = [], s = 0, time = 0, j0 = 0;
-    while (s < T.length - 0.02 && time < 20) {
-      while (j0 < N - 2 && T.pts[j0 + 1].s <= s) j0++;
-      var a = T.pts[j0], b = T.pts[j0 + 1], f = clamp((s - a.s) / Math.max(1e-6, b.s - a.s), 0, 1);
-      var x = pos[j0].x + (pos[j0 + 1].x - pos[j0].x) * f, y = pos[j0].y + (pos[j0 + 1].y - pos[j0].y) * f;
-      var jn = Math.min(N - 1, j0 + 3), jp = Math.max(0, j0 - 3);
-      var head = Math.atan2(pos[jn].y - pos[jp].y, pos[jn].x - pos[jp].x);
-      var vv = v[j0] + (v[j0 + 1] - v[j0]) * f;
-      var kk = a.k, td = tend[j0], d = dirAt[j0], u1 = us[j0], o1 = os[j0];
-      // 轉向增加：車尾往外甩（每格 3°）；推頭：車頭指向彎外一點（每格 1.2°），前輪多打
-      var beta = (o1 * 3 + u1 * 1.2) * D2R;
-      var wob = (t.stab < 0 || t.brk < 0) ? Math.sin(time * 11) * 1.2 * D2R * (Math.max(0, -t.stab) + Math.max(0, -t.brk)) * (1 - smooth(0, 0.5, Math.abs(kk))) : 0;
+    // 照車子自己路線的長度前進（貼內側時路線比中心線短，照中心線的距離走，彎頂附近會一下慢一下快、車頭亂轉）：
+    // 先把路線以 5 cm 重新取樣，每一點記下對應到中心線的第幾點（jf），車頭方向、彎度、速度都照這條路線算
+    var acc = [0];
+    for (var j = 1; j < N; j++) acc.push(acc[j - 1] + Math.hypot(pos[j].x - pos[j - 1].x, pos[j].y - pos[j - 1].y));
+    var L = acc[N - 1], M = Math.max(2, Math.floor(L / ds) + 1), q = [], jj = 0;
+    for (var m = 0; m < M; m++) {
+      var sp = Math.min(L, m * ds);
+      while (jj < N - 2 && acc[jj + 1] < sp) jj++;
+      var fr = clamp((sp - acc[jj]) / Math.max(1e-6, acc[jj + 1] - acc[jj]), 0, 1);
+      q.push({ x: pos[jj].x + (pos[jj + 1].x - pos[jj].x) * fr, y: pos[jj].y + (pos[jj + 1].y - pos[jj].y) * fr, jf: jj + fr });
+    }
+    function at(arr, jf) { var i0 = Math.min(N - 2, Math.floor(jf)), f = jf - i0; return arr[i0] + (arr[i0 + 1] - arr[i0]) * f; }
+    var hd = q.map(function (p0, m) { var a = q[Math.max(0, m - 3)], b = q[Math.min(M - 1, m + 3)]; return Math.atan2(b.y - a.y, b.x - a.x); });
+    var pk = q.map(function (p0, m) {
+      var a = Math.max(0, m - 4), b = Math.min(M - 1, m + 4), dh = hd[b] - hd[a];
+      while (dh > Math.PI) dh -= 2 * Math.PI;
+      while (dh < -Math.PI) dh += 2 * Math.PI;
+      return dh / Math.max(ds, (b - a) * ds);
+    });
+    // 彎度再平滑（±0.5 m），速度照這條路線的彎度：彎中的側向加速度上限 6.5 m/s² × 抓地，加速 4、煞車 6 m/s²
+    for (var pass2 = 0; pass2 < 2; pass2++) {
+      var ca = [0];
+      pk.forEach(function (x, m) { ca.push(ca[m] + x); });
+      pk = pk.map(function (x, m) { var a = Math.max(0, m - 10), b = Math.min(M - 1, m + 10); return (ca[b + 1] - ca[a]) / (b - a + 1); });
+    }
+    var vp = pk.map(function (kq) { return Math.min(4.6, Math.sqrt(6.5 * grip / Math.max(0.05, Math.abs(kq)))); });
+    vp[0] = Math.min(vp[0], 4.2);
+    for (m = 1; m < M; m++) vp[m] = Math.min(vp[m], Math.sqrt(vp[m - 1] * vp[m - 1] + 2 * 4 * ds));
+    for (m = M - 2; m >= 0; m--) vp[m] = Math.min(vp[m], Math.sqrt(vp[m + 1] * vp[m + 1] + 2 * 6 * ds));
+    var cs = T.pts.map(function (p0) { return p0.s; });
+    var out = [], sp2 = 0, time = 0;
+    while (sp2 < L - 0.02 && time < 20) {
+      var mf = sp2 / ds, m0 = Math.min(M - 2, Math.floor(mf)), f = mf - m0;
+      var Q0 = q[m0], Q1 = q[m0 + 1];
+      var x = Q0.x + (Q1.x - Q0.x) * f, y = Q0.y + (Q1.y - Q0.y) * f, jf = Q0.jf + (Q1.jf - Q0.jf) * f;
+      var dh2 = hd[m0 + 1] - hd[m0];
+      while (dh2 > Math.PI) dh2 -= 2 * Math.PI;
+      while (dh2 < -Math.PI) dh2 += 2 * Math.PI;
+      var head = hd[m0] + dh2 * f;
+      var vv = vp[m0] + (vp[m0 + 1] - vp[m0]) * f, kk = pk[m0] + (pk[m0 + 1] - pk[m0]) * f;
+      var j0 = Math.min(N - 1, Math.round(jf)), td = tend[j0], d = dirAt[j0];
+      var u1 = at(us, jf), o1 = at(os, jf), w1 = at(wob, jf);
+      // 轉向增加：車尾往外甩（每格 3°）；推頭：車頭指向彎外一點（每格 1.2°），前輪多打；不穩定：入彎車尾多滑（每條 2°）
+      var beta = (o1 * 3 + u1 * 1.2 + w1 * 2) * D2R;
       var steer = Math.atan(0.257 * kk) + (-u1 * 3 - o1 * 2.5) * D2R;
       var ay = vv * vv * kk;
-      out.push({ t: time, s: s, x: x, y: y, yaw: head + beta + wob, beta: beta, v: vv, steer: steer,
+      out.push({ t: time, s: at(cs, jf), x: x, y: y, yaw: head + beta, beta: beta, v: vv, steer: steer,
         roll: ay * 0.0016 * (1 + 0.25 * t.roll), pitch: 0, k: kk, tend: td, dir: d });
-      s += vv / 30;
+      sp2 += vv / 30;
       time += 1 / 30;
     }
     return out;
@@ -189,7 +236,7 @@
       box.w = Math.max.apply(null, xs) + 220 - box.x;
       box.d = Math.max.apply(null, ys) + 220 - box.y;
       P = k.fitProjection(k.boxCorners(box, -12, 0), VW, VH, { pad: 4, azimuth: 52, elevation: 38 });
-      site = TV.venue(P, T, { center: true });
+      site = TV.venue(P, T);
       cb = TV.curbs(P, T);
       gSite.innerHTML = site.svg;
       gCurbB.innerHTML = cb.back;
@@ -319,7 +366,7 @@
       el("div", { class: "cp-timeline" }, [playBtn, speedBtn]),
       live,
       table,
-      el("p", { class: "th-cmp-note", text: "這是照原書的說法演示，不是計算：兩台車用同一條行車線與同樣的速度規則，只有原書寫到的傾向不同。轉向減少就讓車往彎外推、轉向增加就讓車尾往外甩，原書寫的條數越多偏得越多（4 條封頂），幅度是示意。原書沒寫的段落兩台車一樣。" })
+      el("p", { class: "th-cmp-note", text: "這是照原書的說法演示，不是計算：兩台車用同一條行車線與同樣的速度規則，只有原書寫到的傾向不同。轉向減少就讓車往彎外推、轉向增加就讓車尾往外甩，原書寫的條數越多偏得越多（4 條封頂），幅度是示意。原書沒寫的段落兩台車一樣。傾向在段落之間平順漸變，不穩定畫成入彎時車尾多滑一點。路面的底色：藍是入彎、金是彎中、綠是出彎。" })
     ]);
     if (root.IntersectionObserver) {
       new root.IntersectionObserver(function (es) { visible = es[0].isIntersecting; play(); }).observe(svg);
