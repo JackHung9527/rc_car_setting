@@ -334,6 +334,40 @@
     }
 
     var pickers = el("div", { class: "cp-heads" });
+    // 操作方式：same＝橘車照藍車駕駛開出來的方向盤、油門、煞車一步一步重播，兩台車各自的陀螺儀照同一個增益修正；
+    // own＝兩台各有一位駕駛（會依自己的車收油、補油、反打）。陀螺儀增益（%）與場地抓地力（倍）存在同一個 key
+    var pref0 = loadPref();
+    var drive = pref0.drive === "own" ? "own" : "same";
+    var gyroPct = isFinite(pref0.gyro) ? Math.max(0, Math.min(100, pref0.gyro)) : 50;
+    var surface = isFinite(pref0.surface) ? Math.max(0.6, Math.min(1.6, pref0.surface)) : 1;
+    var ctlBox = el("div", { class: "tv-ctl" });
+    function stepCtl(label, text, minus, plus, hint) {
+      return el("div", { class: "tv-ctl-row" }, [
+        el("span", { class: "tv-ctl-k", text: label }),
+        el("button", { type: "button", class: "btn btn-small tv-ctl-btn", "aria-label": label + " 減少", text: "−", onclick: minus }),
+        el("span", { class: "tv-ctl-v", text: text }),
+        el("button", { type: "button", class: "btn btn-small tv-ctl-btn", "aria-label": label + " 增加", text: "+", onclick: plus }),
+        hint ? el("span", { class: "tv-ctl-hint", text: hint }) : null
+      ].filter(Boolean));
+    }
+    function buildCtl() {
+      ctlBox.textContent = "";
+      var seg = el("div", { class: "seg tv-drive", role: "group", "aria-label": "兩台車的操作" });
+      [["same", "同一份操作"], ["own", "各自駕駛"]].forEach(function (m) {
+        seg.appendChild(el("button", { type: "button", class: "seg-btn" + (drive === m[0] ? " is-on" : ""), "aria-pressed": drive === m[0] ? "true" : "false", text: m[1],
+          onclick: function () { if (drive === m[0]) return; drive = m[0]; savePref({ drive: drive }); buildCtl(); refresh(); } }));
+      });
+      ctlBox.appendChild(seg);
+      ctlBox.appendChild(el("p", { class: "tv-ctl-note", text: drive === "same"
+        ? "藍車由駕駛開，橘車照藍車的方向盤、油門、煞車一步一步重播，差別只來自設定。甩尾要靠一直反打才穩得住，所以兩台車上都有陀螺儀，照同一個增益自動反打；增益越低越接近完全不修正，差別越明顯，也越容易甩過頭打轉"
+        : "兩台各有一位駕駛，會依自己的車收油、補油、反打，所以路線接近，差別在甩尾角、車速與偏離行車線" }));
+      if (drive === "same") ctlBox.appendChild(stepCtl("陀螺儀增益", gyroPct + "%",
+        function () { gyroPct = Math.max(0, gyroPct - 10); savePref({ gyro: gyroPct }); buildCtl(); refresh(); },
+        function () { gyroPct = Math.min(100, gyroPct + 10); savePref({ gyro: gyroPct }); buildCtl(); refresh(); }, "甩過頭就調高"));
+      ctlBox.appendChild(stepCtl("場地抓地力", surface.toFixed(1) + " 倍",
+        function () { surface = Math.max(0.6, Math.round((surface - 0.1) * 10) / 10); savePref({ surface: surface }); buildCtl(); refresh(); },
+        function () { surface = Math.min(1.6, Math.round((surface + 0.1) * 10) / 10); savePref({ surface: surface }); buildCtl(); refresh(); }, "1.0 是塑膠地磚"));
+    }
     var sceneBox = el("div", { class: "seg tv-scenes", role: "group", "aria-label": "彎道" });
     var sceneNote = el("p", { class: "tv-scene-note" });
     function buildScenes() {
@@ -352,6 +386,7 @@
       sceneNote.textContent = T.scene.note + "，以 " + (T.scene.v * 3.6).toFixed(1) + " km/h 進彎。路面上的虛線是駕駛要跑的行車線：外側進彎、彎中貼內側、外側出彎（藍是入彎、金是彎中、綠是出彎）";
     }
     buildScenes();
+    buildCtl();
     var clockText = el("span", { class: "tv-clock" });
     var playBtn = el("button", { type: "button", class: "btn btn-small cp-play", text: "暫停" });
     var speedBtn = el("button", { type: "button", class: "btn btn-small", text: "慢動作" });
@@ -441,9 +476,14 @@
     function refresh() {
       pickers.textContent = "";
       ["left", "right"].forEach(function (key, i) { pickers.appendChild(el("div", { class: "cp-colhead cp-col" + i }, [picker(key)])); });
-      runs = [state.left, state.right].map(function (w) {
+      var ref = null;
+      runs = [state.left, state.right].map(function (w, i) {
         var par = SIM.params(valuesOf(w));
-        var r = SIM.run(par, { track: scene });
+        var o = { track: scene, grip: surface };
+        if (i === 1 && drive === "same") { o.inputs = ref; o.gyro = 0.4 * gyroPct / 100; o.gyroH = 2 * gyroPct / 100; }
+        var r = SIM.run(par, o);
+        if (i === 0) ref = r.inputs;
+        r.inputs = null;
         return { par: par, r: r, marks: [],
           rollF: r.frames.map(function (f) { return (f.z[1] - f.z[0]) / (par.trackF * 1000) / D2R; }),
           rollR: r.frames.map(function (f) { return (f.z[3] - f.z[2]) / (par.trackR * 1000) / D2R; }) };
@@ -494,6 +534,16 @@
       var v0 = valuesOf(state.left), v1 = valuesOf(state.right);
       same.textContent = JSON.stringify(v0) === JSON.stringify(v1)
         ? "兩邊選的設定內容完全一樣，兩台車會疊在一起。先把目前設定存成 A、改幾項之後再比較，或把一邊換成原廠。" : "";
+      // 同一份操作時，橘車甩過頭（甩尾角超過 70°）或出界要說出來，並提示可以調高陀螺儀增益
+      if (drive === "same" && !same.textContent) {
+        var r1 = runs[1].r, bmax = 0;
+        r1.frames.forEach(function (f) { bmax = Math.max(bmax, Math.abs(f.beta)); });
+        var outR = r1.stats.crashed || r1.stats.maxOff > T.width / 2;
+        if (bmax > 70 * D2R || outR) same.textContent = "橘車照同一份操作" + (bmax > 70 * D2R ? "甩過頭（最大甩尾角 " + (bmax / D2R).toFixed(0) + "°）" : "") +
+          (outR ? (bmax > 70 * D2R ? "、" : "") + "出界" : "") + "：這組設定讓同樣的操作" + (bmax > 70 * D2R ? "甩太多" : "跑不住") + "。陀螺儀增益調高可以讓它穩一點" +
+          (gyroPct >= 100 ? "（已經是 100%）" : "") + "。";
+        else if (r1.stats.replayEnd != null && (!r1.lap || r1.stats.replayEnd < r1.lap)) same.textContent = "橘車比藍車慢，操作紀錄用完之後（" + r1.stats.replayEnd.toFixed(2) + " s）由駕駛接手開完。";
+      }
       clock = reduce ? 4 : 0;
       views.forEach(function (v) { v.camState = null; });
       frame(clock);
@@ -669,6 +719,7 @@
       sceneBox,
       sceneNote,
       pickers,
+      ctlBox,
       sync,
       same,
       stageBox,
@@ -681,7 +732,8 @@
       el("details", { class: "fold tv-notes" }, [
         el("summary", { text: "這是怎麼算的（簡化模型，參數多為估計）" }),
         el("ul", { class: "fold-list" }, SIM.NOTES.concat([
-          "兩台車用同一個駕駛，不會因應車子調整操作方式；真人會修正，所以差異會比實際開時明顯，出界或打轉代表「這組設定讓同樣的操作變得不好開」，不代表一定開不了",
+          "「同一份操作」：橘車重播藍車的方向盤、油門、煞車，只有車上的陀螺儀會依車身轉得比藍車快或慢自動反打（照偏航角速度與車頭方向的差，增益 100% 約每 rad/s 反打 0.4 rad、每 rad 反打 2 rad，估計）。真人會再修正，所以甩過頭或推出去代表「這組設定讓同樣的操作變得不好開」，不代表一定開不了",
+          "場地抓地力乘在四個輪胎的摩擦係數上；藍車的駕駛會跟著調整進彎與彎中的車速（√抓地力 倍），所以抓地力改了，兩台車還是開在差不多的邊緣上",
           "車身側傾與點頭在圖上放大 " + ATT + " 倍、懸吊即時圖的車高與行程放大 " + SUS_AMP + " 倍才看得出來，數據表與圖下的數字是實際算出來的值（mm）",
           "彎道是自己設計的（塑膠地磚，路寬 " + T.width + " m），不是特定場地；每一種都是直線約 4 m 進彎、出彎後再約 3 m。入彎從彎前 1 m 算到曲率接近最大，彎中是曲率最大的一段，出彎算到曲率退掉後 1 m",
           "進彎前直線的車速每一種彎道不同（太慢車子會抓地過彎不會甩尾、太快會衝出去），是用原廠值掃出來的"

@@ -50,6 +50,19 @@ SIM.SCENE_ORDER.forEach((name) => {
 });
 console.log(bad ? `原廠值有 ${bad} 種彎道沒有穩穩甩過去，要調模型、駕駛或彎道的車速` : "原廠值每一種彎道都穩穩甩過去（✗ 沒通過、! 出界）");
 
+// 「同一份操作」：每種變化重播原廠車的操作，陀螺儀增益 50%（網頁的預設），統計甩過頭或出界的有幾次（只是參考，不算失敗）
+let spun = 0, total = 0;
+SIM.SCENE_ORDER.forEach((name) => {
+  const T = SIM.track(name), base = SIM.run(SIM.params(factory), { track: name });
+  CASES.slice(1).forEach(([label, diff]) => {
+    total++;
+    const r = SIM.run(SIM.params({ ...factory, ...diff }), { track: name, inputs: base.inputs, gyro: 0.2, gyroH: 1 });
+    const bmax = Math.max(...r.frames.map((f) => Math.abs(f.beta)));
+    if (r.stats.crashed || r.stats.maxOff > T.width / 2 || bmax > 70 / 180 * Math.PI) { spun++; console.log(`  同一份操作 甩過頭或出界：${T.scene.name} ${label}`); }
+  });
+});
+console.log(`同一份操作（陀螺儀 50%）：${total} 次裡 ${spun} 次甩過頭或出界`);
+
 const out = process.argv[2];
 if (out) {
   const colors = ["#fff", "#7fb2ff", "#ff8a1f", "#6be0a0", "#ff6b6b", "#e3c26b", "#c084fc", "#22d3ee", "#a3a3a3"];

@@ -192,6 +192,15 @@
 .tv-scenes .seg-btn { min-width: 0; padding-left: 2px; padding-right: 2px; white-space: nowrap; }
 .tv-scene-note { margin: 4px 8px 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
 .tv-phase { fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 10 6; opacity: 0.9; }
+.tv-ctl { display: grid; gap: 6px; margin: 8px 8px 0; }
+.tv-drive { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.tv-ctl-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.tv-ctl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tv-ctl-k { min-width: 6em; font-size: 14px; }
+.tv-ctl-btn { min-width: 44px; min-height: 40px; font-size: 18px; }
+.tv-ctl-v { min-width: 4.5em; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; }
+.tv-ctl-hint { color: var(--gold); font-size: 12px; }
+.tv .cp-diff { margin: 6px 8px 0; }
 .tv-line { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 6; opacity: 0.55; }
 .tv-phase-tick { fill: none; stroke-width: 1; stroke-dasharray: 3 5; opacity: 0.45; }
 .tv-phase.tv-ph-entry, .tv-phase-tick.tv-ph-entry { stroke: var(--ph-entry); }

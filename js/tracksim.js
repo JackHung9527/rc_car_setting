@@ -24,7 +24,9 @@
  *                        phases：[{ corner, kind: "entry"|"mid"|"exit", s0, s1, label }]，入彎／彎中／出彎的範圍
  * RCSim.SCENES、RCSim.SCENE_ORDER → 有哪些彎道
  * RCSim.phaseAt(T, s)  → s（從起點算的距離）落在哪一段，沒有落在彎道裡是 null
- * RCSim.run(par, opt)  → opt.track 是彎道名稱。{ frames: [{ t, x, y, yaw, beta, v, steer, thr, roll, pitch, z, ground, s, off, dl }], lap, stats }
+ * RCSim.run(par, opt)  → opt.track 是彎道名稱；opt.grip 場地抓地力（倍）；opt.inputs 重播另一次 run 的 inputs（同樣的方向盤、油門、煞車），
+ *                        這時 opt.gyro／opt.gyroH 是車上陀螺儀對偏航角速度差／車頭方向差的反打增益。回傳多一個 inputs（每一步的紀錄）
+ *                        { frames: [{ t, x, y, yaw, beta, v, steer, thr, roll, pitch, z, ground, s, off, dl }], lap, stats }
  *                        off 偏離中心線、dl 偏離行車線（m，左為正）；stats.phases 每一段多了 inward（往彎內為正的平均偏離）
  *                        z 是四個輪子的懸吊壓縮量 [左前, 右前, 左後, 右後]（mm，壓下去為正，以靜止時為 0）
  *                        ground 是哪幾個角的底盤碰到地面（壓縮量到了車高）
@@ -341,7 +343,17 @@
     var p0 = T.pts[0];
     var D0 = opt.driver || DRIVER;
     // 一段彎道：開到起點時已經在直線上跑著，直線的車速照彎道訂（模型沒有煞車，只能收油減速，所以進彎前不能太快）
-    var vStraight = opt.vStraight || (T.scene ? T.scene.v : D0.vS);
+    // 場地抓地力（1＝預設的塑膠地磚）：四個輪胎的摩擦係數一起乘上它；駕駛的進彎與彎中車速跟著 √抓地力 調整
+    var surf = opt.grip || 1;
+    if (surf !== 1) {
+      var pg = {};
+      for (var key in par) pg[key] = par[key];
+      pg.muF = par.muF * surf; pg.muRx = par.muRx * surf; pg.muRy = par.muRy * surf;
+      par = pg;
+    }
+    var vStraight = (opt.vStraight || (T.scene ? T.scene.v : D0.vS)) * Math.sqrt(surf);
+    // 操作：每一步記下方向盤指令與油門（負的是煞車）；opt.inputs 給了另一台車的紀錄時，照它一步一步重播（同樣的方向盤、油門、煞車）
+    var inputs = [], replay = opt.inputs || null, replayEnd = null;
     var v0 = T.closed ? 3 : vStraight;
     var o0 = p0.o || 0;
     var st = { x: p0.x - Math.sin(p0.h) * o0, y: p0.y + Math.cos(p0.h) * o0, yaw: p0.h, vx: v0, vy: 0, r: 0, vw: v0, thr: 0.3, dF: 0, dR: 0, lF: 0, lR: 0, ax: 0, ay: 0, steer: 0, idx: 0 };
@@ -389,7 +401,7 @@
       var thetaF = Math.atan2(st.vy + par.a * st.r, Math.max(0.3, st.vx));
       var steerCmd = clamp(D.theta * thetaF + clamp(D.chi * chiErr, -D.chiMax, D.chiMax) - D.yawD * st.r - turn * D.kB * Math.max(0, betaDir - betaT), -55 * D2R, 55 * D2R);
       // 油門：直線照目標車速，後輪滑移超過 12% 就收（像循跡控制）；彎中用油門維持甩尾角（目標 30°，超過就收）
-      var vCorner = T.closed ? D.vS - D.vC : clamp(D.cv * Math.sqrt(1 / Math.max(0.05, kAhead)), 1.5, vStraight);
+      var vCorner = T.closed ? D.vS - D.vC : clamp(D.cv * Math.sqrt(surf / Math.max(0.05, kAhead)), 1.5, vStraight);
       var vTarget = Math.min(par.vmax * 0.95, vStraight - (vStraight - vCorner) * corner);
       var slip = (st.vw - st.vx) / Math.max(0.5, st.vx);
       var thrCmd;
@@ -413,6 +425,16 @@
       }
       st.thr = thrCmd < 0 ? Math.max(-1, thrCmd) : clamp(thrCmd, 0.05, 1);
       if (opt.fixed) { st.thr = opt.fixed.thr; steerCmd = opt.fixed.steer; }
+      if (replay) {
+        if (step < replay.length) {
+          var rp = replay[step];
+          // 陀螺儀：同樣的搖桿，車身轉得比紀錄的那台快多少（偏航角速度、車頭方向），陀螺儀就往反方向修多少
+          steerCmd = rp[0] - (opt.gyro || 0) * (st.r - rp[2]) - (opt.gyroH || 0) * wrap(st.yaw - rp[3]);
+          st.thr = rp[1];
+        }
+        else if (replayEnd == null) replayEnd = t;     // 紀錄用完了（這台比較慢）：之後交給駕駛
+      }
+      inputs.push([steerCmd, st.thr, st.r, st.yaw]);
 
       st.steer += clamp(steerCmd - st.steer, -dt * 9, dt * 9);      // 伺服機速度約 0.11 s／60°
 
@@ -499,6 +521,7 @@
       if (Math.abs(off) > T.width * 1.5 && !opt.fixed) { stats.crashed = true; break; }
     }
     stats.lap = lapT;
+    stats.replayEnd = replayEnd;
     // 每一段（入彎、彎中、出彎）的平均甩尾角、平均速度、最低速度、最大偏離
     stats.phases = T.phases.map(function (ph) {
       var n = 0, b = 0, v = 0, vmin = Infinity, off = 0, dl = 0;
@@ -511,7 +534,7 @@
     });
     stats.betaAvg = stats.betaN ? stats.betaSum / stats.betaN : 0;
     stats.maxOff = maxOff;
-    return { frames: frames, lap: lapT, stats: stats };
+    return { frames: frames, lap: lapT, stats: stats, inputs: inputs };
   }
 
   var api = { params: params, track: track, run: run, phaseAt: phaseAt, SCENES: SCENES, SCENE_ORDER: SCENE_ORDER, NOTES: NOTES, DRIVER: DRIVER, USED: USED };
