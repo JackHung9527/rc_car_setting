@@ -189,7 +189,7 @@
       box.w = Math.max.apply(null, xs) + 220 - box.x;
       box.d = Math.max.apply(null, ys) + 220 - box.y;
       P = k.fitProjection(k.boxCorners(box, -12, 0), VW, VH, { pad: 4, azimuth: 52, elevation: 38 });
-      site = TV.venue(P, T);
+      site = TV.venue(P, T, { center: true });
       cb = TV.curbs(P, T);
       gSite.innerHTML = site.svg;
       gCurbB.innerHTML = cb.back;

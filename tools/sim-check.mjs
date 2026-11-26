@@ -1,5 +1,5 @@
 // 在 Node 裡跑賽道模擬（js/tracksim.js）：每一種彎道，原廠值與幾組變化各跑一次，印出通過時間、
-// 入彎／彎中／出彎的平均甩尾角、最大偏離中心線，並可畫一張俯視的路線圖（HTML）。
+// 入彎／彎中／出彎的平均甩尾角、最大偏離中心線，並可畫一張俯視的路線圖（HTML，灰色虛線是行車線）。
 // 調整模型、駕駛規則或彎道之後要跑：原廠值在每一種彎道都要甩起來（至少一個彎）而且不出界。
 // 用法：node tools/sim-check.mjs [輸出.html]
 import { writeFileSync } from "node:fs";
@@ -60,7 +60,8 @@ if (out) {
     const X = (x) => ((x - x0) * sc).toFixed(1), Y = (y) => ((y1 - y) * sc).toFixed(1);
     const edge = (side) => "M" + T.pts.map((q) => `${X(q.x - Math.sin(q.h) * side * T.width / 2)} ${Y(q.y + Math.cos(q.h) * side * T.width / 2)}`).join("L");
     const lines = runs.map(({ r }, i) => `<path d="M${r.frames.map((f) => `${X(f.x)} ${Y(f.y)}`).join("L")}" fill="none" stroke="${colors[i]}" stroke-width="1.2"/>`).join("");
-    return `<svg width="380" height="380" viewBox="0 0 380 380"><text x="6" y="14" fill="#fff" font-size="12">${T.scene.name}</text><path d="${edge(1)}" fill="none" stroke="#555"/><path d="${edge(-1)}" fill="none" stroke="#555"/>${lines}</svg>`;
+    const line = T.pts[0].lx == null ? "" : `<path d="M${T.pts.map((q) => `${X(q.lx)} ${Y(q.ly)}`).join("L")}" fill="none" stroke="#888" stroke-dasharray="4 4"/>`;
+    return `<svg width="380" height="380" viewBox="0 0 380 380"><text x="6" y="14" fill="#fff" font-size="12">${T.scene.name}</text><path d="${edge(1)}" fill="none" stroke="#555"/><path d="${edge(-1)}" fill="none" stroke="#555"/>${line}${lines}</svg>`;
   }).join("");
   const legend = CASES.map(([label], i) => `<span style="color:${colors[i]};margin-right:10px">${label}</span>`).join("");
   writeFileSync(out, `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#111;font:12px Arial"><div>${legend}</div>${svgs}</body>`);

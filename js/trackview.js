@@ -43,7 +43,11 @@
 
   /* ---------- 靜態：場地、賽道、路肩 ---------- */
 
-  function venue(P, T) {
+  // opt.center：入彎／彎中／出彎的色線畫在路面中線上（理論頁的兩車比較用自己的行車線）；
+  // 沒有的話畫在模擬的行車線上（tracksim 的 lx／ly：外側進彎、彎中貼內側、外側出彎）
+  function venue(P, T, opt) {
+    var onLine = !(opt && opt.center) && T.pts[0].lx != null;
+    function lp(q) { return onLine ? [q.lx * CM, q.ly * CM, 0.4] : [q.x * CM, q.y * CM, 0.4]; }
     var xs = T.pts.map(function (p) { return p.x; }), ys = T.pts.map(function (p) { return p.y; });
     var pad = 2.2;
     var B = { x: (Math.min.apply(null, xs) - pad) * CM, y: (Math.min.apply(null, ys) - pad) * CM, r: 30 };
@@ -77,11 +81,12 @@
     }
     out += across(T.pts[0], "hi");
     if (!T.closed) out += across(T.pts[T.pts.length - 1], "hi");
-    // 路面中線依入彎、彎中、出彎上色，每一段的起點畫一條橫過路面的細線
+    // 行車線（或路面中線）：直線的部分是灰色細虛線，入彎、彎中、出彎分別上色，每一段的起點畫一條橫過路面的細線
+    if (onLine) out += '<path class="tv-line" d="M' + T.pts.filter(function (q, i) { return i % 2 === 0; }).map(function (q) { return fmt(k.iso(lp(q), P)); }).join("L") + '"/>';
     (T.phases || []).forEach(function (ph) {
       var seg = T.pts.filter(function (q) { return q.s >= ph.s0 && q.s <= ph.s1; });
       if (seg.length < 2) return;
-      out += '<path class="tv-phase tv-ph-' + ph.kind + '" d="M' + seg.filter(function (q, i) { return i % 2 === 0 || i === seg.length - 1; }).map(function (q) { return fmt(k.iso([q.x * CM, q.y * CM, 0.4], P)); }).join("L") + '"/>';
+      out += '<path class="tv-phase tv-ph-' + ph.kind + '" d="M' + seg.filter(function (q, i) { return i % 2 === 0 || i === seg.length - 1; }).map(function (q) { return fmt(k.iso(lp(q), P)); }).join("L") + '"/>';
       var a = seg[0];
       out += '<path class="tv-phase-tick tv-ph-' + ph.kind + '" d="' + k.segment([(a.x - Math.sin(a.h) * half) * CM, (a.y + Math.cos(a.h) * half) * CM, 0.4], [(a.x + Math.sin(a.h) * half) * CM, (a.y - Math.cos(a.h) * half) * CM, 0.4], P) + '"/>';
     });
@@ -344,7 +349,7 @@
             refresh();
           } }));
       });
-      sceneNote.textContent = T.scene.note + "，以 " + (T.scene.v * 3.6).toFixed(1) + " km/h 進彎。路面中線藍是入彎、金是彎中、綠是出彎";
+      sceneNote.textContent = T.scene.note + "，以 " + (T.scene.v * 3.6).toFixed(1) + " km/h 進彎。路面上的虛線是駕駛要跑的行車線：外側進彎、彎中貼內側、外側出彎（藍是入彎、金是彎中、綠是出彎）";
     }
     buildScenes();
     var clockText = el("span", { class: "tv-clock" });
@@ -429,6 +434,7 @@
       ["油門", function (f) { return f.thr < 0 ? "煞車 " + (-f.thr * 100).toFixed(0) + "%" : (f.thr * 100).toFixed(0) + "%"; }],
       ["側傾", function (f) { return Math.abs(f.roll / D2R).toFixed(2) + "°"; }],
       ["點頭", function (f) { return (-f.pitch / D2R).toFixed(2) + "°"; }],
+      ["偏離行車線", function (f) { var ph = SIM.phaseAt(T, f.s), d = f.dl * (ph ? ph.sg : 1); return (Math.abs(f.dl) * 100).toFixed(0) + " cm" + (ph && Math.abs(f.dl) >= 0.03 ? (d > 0 ? " 往彎內" : " 往彎外") : ""); }],
       ["偏離中心線", function (f) { return (Math.abs(f.off) * 100).toFixed(0) + " cm" + (Math.abs(f.off) > T.width / 2 ? " 出界" : ""); }]];
     var liveCells = [];
 
@@ -477,12 +483,12 @@
         runs.forEach(function (run, i) { summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: row[1](run.r, run.par) })); });
       });
       // 每一段：平均甩尾角／平均速度
-      summary.appendChild(el("span", { class: "tv-h tv-sum-sub", text: "每一段的平均甩尾角／平均速度" }));
+      summary.appendChild(el("span", { class: "tv-h tv-sum-sub", text: "每一段的平均甩尾角／平均速度／偏離行車線（往彎內＋、往彎外−，cm）" }));
       T.phases.forEach(function (ph, j) {
         summary.appendChild(el("span", { class: "tv-k tv-ph-label tv-ph-" + ph.kind, text: ph.label + (ph.kind === "entry" ? "（" + ph.dir + "彎）" : "") }));
         runs.forEach(function (run, i) {
           var q = run.r.stats.phases[j];
-          summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: q ? (q.beta / D2R).toFixed(0) + "°／" + (q.v * 3.6).toFixed(1) : "—" }));
+          summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: q ? (q.beta / D2R).toFixed(0) + "°／" + (q.v * 3.6).toFixed(1) + "／" + (q.inward >= 0 ? "+" : "−") + Math.abs(q.inward * 100).toFixed(0) : "—" }));
         });
       });
       var v0 = valuesOf(state.left), v1 = valuesOf(state.right);

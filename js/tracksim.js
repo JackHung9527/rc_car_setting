@@ -18,12 +18,14 @@
  *   每個輪子的懸吊壓縮量＝那個輪子多出來（或少掉）的負荷 ÷ 輪端彈簧剛性；車身側傾、點頭由四個輪子的壓縮量算出來。
  *
  * RCSim.params(values) → 參數（values 是產品的生效值 { 欄位 id: 字串 }）
- * RCSim.track(name)    → 一段彎道 { pts: [{ x, y, h, k, s }], length, width, closed, phases }（單位 m）
+ * RCSim.track(name)    → 一段彎道 { pts: [{ x, y, h, k, s, o, lx, ly }], length, width, closed, phases }（單位 m）
+ *                        o／lx／ly：行車線（偏離中心線多少、行車線上的位置），見 racingLine()
  *                        name 是 SCENES 的 key：直線約 4 m 進彎、出彎後再約 3 m；"lap" 是原本的整圈（畫面上沒有用）
  *                        phases：[{ corner, kind: "entry"|"mid"|"exit", s0, s1, label }]，入彎／彎中／出彎的範圍
  * RCSim.SCENES、RCSim.SCENE_ORDER → 有哪些彎道
  * RCSim.phaseAt(T, s)  → s（從起點算的距離）落在哪一段，沒有落在彎道裡是 null
- * RCSim.run(par, opt)  → opt.track 是彎道名稱。{ frames: [{ t, x, y, yaw, beta, v, steer, thr, roll, pitch, z, ground, s, off }], lap, stats }
+ * RCSim.run(par, opt)  → opt.track 是彎道名稱。{ frames: [{ t, x, y, yaw, beta, v, steer, thr, roll, pitch, z, ground, s, off, dl }], lap, stats }
+ *                        off 偏離中心線、dl 偏離行車線（m，左為正）；stats.phases 每一段多了 inward（往彎內為正的平均偏離）
  *                        z 是四個輪子的懸吊壓縮量 [左前, 右前, 左後, 右後]（mm，壓下去為正，以靜止時為 0）
  *                        ground 是哪幾個角的底盤碰到地面（壓縮量到了車高）
  * RCSim.USED           → 模型有用到的欄位 id（其他欄位改了不會改變模擬結果）
@@ -52,7 +54,8 @@
     "終傳比決定極速：馬達最高約 36000 rpm（估計）÷ 終傳比 × 輪胎周長；終傳比數字越大，輪速上升越快（扭力大）",
     "差速器越接近鎖死（齒輪差速器的油越稠、LSD、滾珠），甩尾中內側後輪越不會空轉，牽引力越多（鎖死程度是估計）",
     "輪胎配方（PST-F／PST-R 等名稱）沒有數字可換算，兩台車用同一組輪胎抓地力",
-    "駕駛：兩台車用同一套規則。轉向照賽道的行車線往前看（車速越快看越遠），油門照彎度決定：直線維持這種彎道的進彎車速，彎前太快就煞車（電變煞車，力量是估計），彎中用油門維持甩尾角"
+    "駕駛：兩台車用同一套規則，跑同一條行車線（外側進彎、彎中貼內側、外側出彎；S 彎在兩彎之間沿著下一彎的外側進彎）。轉向照行車線往前看，油門照彎的半徑決定：彎中的目標車速約 2 m/s × √半徑，彎前太快就煞車（電變煞車，力量是估計），彎中用油門維持約 26° 的甩尾角，角度太大只收油、不煞車，車尾還沒滑出去就補油把它甩出去",
+    "駕駛會修正：設定讓車子推頭或甩尾，他就多補油或收油，所以兩台車的路線差得不多，差別主要在甩尾角、車速與偏離行車線多少（往彎內或往彎外）。用完全相同的操作重播會因為甩尾本身不穩定而亂轉，不能拿來比較"
   ];
 
   /* ---------- 設定 → 參數 ---------- */
@@ -190,7 +193,39 @@
     pts.forEach(function (p, i) { var q0 = at(i - 4), q1 = at(i + 4); p.k = wrap(q1.h - q0.h) / Math.max(1e-6, q1.s - q0.s); });
     var T = { pts: pts, length: acc, width: WIDTH, step: step, closed: false, name: name, scene: SCENES[name] };
     T.phases = phasesOf(T);
+    racingLine(T);
     return T;
+  }
+
+  // 甩尾的行車線：外側進彎 → 彎中貼內側（clipping zone，彎中那一段的中間 40%）→ 外側出彎。
+  // 每個點多一個 o（偏離中心線，左為正，m）與行車線上的位置 lx、ly。
+  // 連續的彎：同方向（雙頂點彎）中間回到外側一點；反方向（S 彎、三連彎）兩彎中間留在前一彎的內側（＝下一彎的外側）
+  var LINE_OUT = 0.55, LINE_IN = 0.55;
+  function racingLine(T) {
+    var mids = T.phases.filter(function (ph) { return ph.kind === "mid"; });
+    var ctrl = [];
+    if (mids.length) {
+      var first = T.phases[0], last = T.phases[T.phases.length - 1];
+      ctrl.push([0, -first.sg * LINE_OUT], [first.s0, -first.sg * LINE_OUT]);
+      mids.forEach(function (m, n) {
+        // 彎中的前 30% 到後 30% 都貼著內側（長的彎，例如髮夾彎，內側貼一整段；短的彎只有中間一點）
+        var len = m.s1 - m.s0;
+        ctrl.push([m.s0 + 0.3 * len, m.sg * LINE_IN], [m.s1 - 0.3 * len, m.sg * LINE_IN]);
+        var next = mids[n + 1];
+        // 兩個彎中間：同方向回到外側一點；反方向時，前一彎的內側就是下一彎的外側，沿著這一側進下一彎再切到它的內側
+        if (next) ctrl.push([(m.s1 + next.s0) / 2, (next.sg === m.sg ? -m.sg : m.sg) * LINE_OUT * 0.8]);
+      });
+      ctrl.push([last.s1, -last.sg * LINE_OUT], [T.length + 1, -last.sg * LINE_OUT]);
+    } else ctrl.push([0, 0], [T.length + 1, 0]);
+    var j = 0;
+    T.pts.forEach(function (p) {
+      while (j < ctrl.length - 2 && p.s > ctrl[j + 1][0]) j++;
+      var a = ctrl[j], b = ctrl[j + 1];
+      p.o = a[1] + (b[1] - a[1]) * smooth(a[0], b[0], p.s);
+      p.lx = p.x - Math.sin(p.h) * p.o;
+      p.ly = p.y + Math.cos(p.h) * p.o;
+    });
+    T.lineCtrl = ctrl;
   }
 
   // 入彎、彎中、出彎：曲率超過 0.12 的一段是一個彎（左右彎方向不同算兩個彎）；曲率到峰值 85% 之前是入彎
@@ -213,9 +248,9 @@
       var s1 = Math.min(T.pts[r.i1].s + 1, next ? (T.pts[r.i1].s + T.pts[next.i0].s) / 2 : T.length);
       var pre = runs.length > 1 ? ["第一彎", "第二彎", "第三彎", "第四彎"][n] + " " : "";
       var dir = r.sg > 0 ? "左" : "右";
-      out.push({ corner: n, kind: "entry", s0: s0, s1: sA, label: pre + "入彎", dir: dir });
-      out.push({ corner: n, kind: "mid", s0: sA, s1: sB, label: pre + "彎中", dir: dir });
-      out.push({ corner: n, kind: "exit", s0: sB, s1: s1, label: pre + "出彎", dir: dir });
+      out.push({ corner: n, kind: "entry", s0: s0, s1: sA, label: pre + "入彎", dir: dir, sg: r.sg });
+      out.push({ corner: n, kind: "mid", s0: sA, s1: sB, label: pre + "彎中", dir: dir, sg: r.sg });
+      out.push({ corner: n, kind: "exit", s0: sB, s1: s1, label: pre + "出彎", dir: dir, sg: r.sg });
       prevEnd = s1;
     });
     return out;
@@ -284,7 +319,10 @@
 
   // 駕駛的參數（兩台車相同）。theta：前輪對準前軸行進方向的比例；chi：把行進方向帶回行車線的修正；yawD：偏航阻尼（陀螺儀）
   // 數值是在 Node 裡用原廠值與六種變化掃描出來的（tools/sim-check.mjs），每一組都要跑得完一圈
-  var DRIVER = { look0: 1.1, lookV: 0.12, theta: 1, chi: 2.4, chiMax: 0.6, yawD: 0.16, beta: 0.45, vS: 4.6, vC: 2.07, kB: 1.4, kP: 1.5, kI: 0.3, brake: 0.7 };
+  // cv：彎中的目標車速＝cv × √半徑（m/s），半徑越大的彎跑得越快（等於彎中的側向加速度固定，約 cv² m/s²）
+  // kick／kickB：彎裡車尾還沒滑出去（甩尾角小於 kickB）時，油門至少踩到 kick 把車尾甩出去（power over），S 彎換邊靠它
+  var DRIVER = { look0: 0.904, lookV: 0.058, theta: 1.069, chi: 2.761, chiMax: 0.618, yawD: 0.177, beta: 0.462, vS: 4.6, vC: 2.07, cv: 2.016,
+    dB: 1.189, kB: 1.261, kP: 2.488, kI: 0.106, brake: 0.4, kick: 0.267, kickB: 0.148, dP: 0.473, turnAhead: 6 };
 
   /* ---------- 模擬一圈 ---------- */
 
@@ -292,13 +330,21 @@
     opt = opt || {};
     var T = track(opt.track), N = T.pts.length;
     function idx(i) { return T.closed ? i % N : Math.min(N - 1, i); }
+    // 行車線上第 j 點；過了終點沿最後的方向延伸成直線（不然瞄準點停在終點，車子過了終點會繞著它打轉）
+    function aim(j) {
+      if (T.closed) { var c = T.pts[j % N]; return { x: c.lx != null ? c.lx : c.x, y: c.ly != null ? c.ly : c.y }; }
+      if (j < N) return { x: T.pts[j].lx, y: T.pts[j].ly };
+      var e = T.pts[N - 1], d = (j - N + 1) * T.step;
+      return { x: e.lx + Math.cos(e.h) * d, y: e.ly + Math.sin(e.h) * d };
+    }
     var dt = 1 / 400, out = 1 / 30;
     var p0 = T.pts[0];
     var D0 = opt.driver || DRIVER;
     // 一段彎道：開到起點時已經在直線上跑著，直線的車速照彎道訂（模型沒有煞車，只能收油減速，所以進彎前不能太快）
     var vStraight = opt.vStraight || (T.scene ? T.scene.v : D0.vS);
     var v0 = T.closed ? 3 : vStraight;
-    var st = { x: p0.x, y: p0.y, yaw: p0.h, vx: v0, vy: 0, r: 0, vw: v0, thr: 0.3, dF: 0, dR: 0, lF: 0, lR: 0, ax: 0, ay: 0, steer: 0, idx: 0 };
+    var o0 = p0.o || 0;
+    var st = { x: p0.x - Math.sin(p0.h) * o0, y: p0.y + Math.cos(p0.h) * o0, yaw: p0.h, vx: v0, vy: 0, r: 0, vw: v0, thr: 0.3, dF: 0, dR: 0, lF: 0, lR: 0, ax: 0, ay: 0, steer: 0, idx: 0 };
     var frames = [], t = 0, nextOut = 0, travelled = 0, lastIdx = st.idx, lapT = null, off = 0, maxOff = 0;
     var m = par.m, Fz = m * G, L = par.a + par.b;
     var FzF0 = Fz * par.b / L, FzR0 = Fz * par.a / L;
@@ -326,29 +372,39 @@
         if (Math.abs(kq) > kAhead) { kAhead = Math.abs(kq); kSigned = kq; }
       }
       var corner = smooth(0.12, 0.35, kAhead);
-      // 甩尾方向照車子腳下（前方 0.4 m）的彎來判斷；往彎內甩為正，甩錯邊（S 彎切換中）為負
-      var kNear = T.pts[idx(i + 8)].k;
+      // 甩尾方向照前方 turnAhead 格（每格 5 cm）的彎來判斷；往彎內甩為正，甩錯邊為負。
+      // 看得比車子腳下遠一點，S 彎換邊時車尾往下一個彎甩出去才不會被當成甩錯邊
+      var kNear = T.pts[idx(i + Math.round(D.turnAhead))].k;
       var turn = Math.abs(kNear) > 0.08 ? Math.sign(kNear) : Math.abs(kSigned) > 0.08 ? Math.sign(kSigned) : 0;
       var betaDir = turn ? -turn * beta : Math.abs(beta);
       var betaT = D.beta * corner;
       // 轉向：前輪對準前軸實際的行進方向，再加一點修正把行進方向帶回行車線（陀螺儀輔助反打的效果）
       var look = D.look0 + D.lookV * v;
-      var tp = T.pts[idx(i + Math.round(look / T.step))];
+      // 過了終點：車子超過最後一點多少，瞄準點也往前推多少
+      var past = 0;
+      if (!T.closed && i === N - 1) { var e = T.pts[N - 1]; past = Math.max(0, ((st.x - e.x) * Math.cos(e.h) + (st.y - e.y) * Math.sin(e.h)) / T.step); }
+      var tp = aim(i + Math.round(past + look / T.step));
       var course = Math.atan2(tp.y - st.y, tp.x - st.x);
       var chiErr = wrap(course - (st.yaw + Math.atan2(st.vy, Math.max(0.3, Math.abs(st.vx)))));
       var thetaF = Math.atan2(st.vy + par.a * st.r, Math.max(0.3, st.vx));
       var steerCmd = clamp(D.theta * thetaF + clamp(D.chi * chiErr, -D.chiMax, D.chiMax) - D.yawD * st.r - turn * D.kB * Math.max(0, betaDir - betaT), -55 * D2R, 55 * D2R);
       // 油門：直線照目標車速，後輪滑移超過 12% 就收（像循跡控制）；彎中用油門維持甩尾角（目標 30°，超過就收）
-      var vTarget = Math.min(par.vmax * 0.95, vStraight - (vStraight - (D.vS - D.vC)) * corner);
+      var vCorner = T.closed ? D.vS - D.vC : clamp(D.cv * Math.sqrt(1 / Math.max(0.05, kAhead)), 1.5, vStraight);
+      var vTarget = Math.min(par.vmax * 0.95, vStraight - (vStraight - vCorner) * corner);
       var slip = (st.vw - st.vx) / Math.max(0.5, st.vx);
       var thrCmd;
       if (corner > 0.15) {
         st.thrI = clamp((st.thrI || 0.3) + D.kI * (betaT - betaDir) * dt, 0.05, 0.9);
-        thrCmd = st.thrI + D.kP * (betaT - betaDir);
-        if (betaDir < -0.08) thrCmd = 0.15;          // 甩錯邊：先收油，等車尾擺過來
+        // 甩尾角太大只收油，不踩煞車（彎中踩煞車車速一掉，甩尾就斷了）
+        thrCmd = Math.max(0.05, st.thrI + D.kP * (betaT - betaDir));
+        if (corner > 0.5 && betaDir > -0.02 && betaDir < D.kickB) thrCmd = Math.max(thrCmd, D.kick);
+        if (betaDir < -0.08) thrCmd = 0.15;
+        // 甩尾中車速還是比這個彎快很多（漸緊彎後段收緊）：輕點煞車把速度帶下來
+        if (st.vx > vTarget + D.dB) thrCmd = -Math.min(D.brake * 0.5, 0.9 * (st.vx - vTarget - D.dB));          // 甩錯邊：先收油，等車尾擺過來
         if (st.vx > vTarget + 1) thrCmd = Math.min(thrCmd, 0.15);
         // 進彎前還沒甩起來、車速又比目標快：先煞車把速度帶下來
-        if (st.vx > vTarget + 0.25 && betaDir < 0.2) thrCmd = -Math.min(D.brake, 0.9 * (st.vx - vTarget));
+        // （車尾已經往哪一邊滑出去的時候不煞車：S 彎換邊時煞車會讓甩尾斷掉；只快一點點也不煞，交給補油甩出去）
+        if (st.vx > vTarget + D.dP && Math.abs(beta) < 0.1) thrCmd = -Math.min(D.brake, 0.9 * (st.vx - vTarget));
       } else {
         thrCmd = clamp(0.25 + 0.6 * (vTarget - st.vx), 0, 1);
         // 彎前比目標車速快：踩煞車（負的油門），越快踩越深
@@ -430,7 +486,7 @@
         var roll = (rF + rR) / 2;
         var pitch = ((z[2] + z[3]) - (z[0] + z[1])) / 2 / (L * 1000);
         frames.push({ t: t, x: st.x, y: st.y, yaw: st.yaw, beta: beta, v: v, steer: st.steer, thr: st.thr,
-          roll: roll, pitch: pitch, z: z, ground: ground, s: travelled, off: off, corner: corner });
+          roll: roll, pitch: pitch, z: z, ground: ground, s: travelled, off: off, dl: off - (p.o || 0), corner: corner });
         if (travelled > 0) {
           stats.rollF = Math.max(stats.rollF, Math.abs(rF));
           stats.rollR = Math.max(stats.rollR, Math.abs(rR));
@@ -445,12 +501,13 @@
     stats.lap = lapT;
     // 每一段（入彎、彎中、出彎）的平均甩尾角、平均速度、最低速度、最大偏離
     stats.phases = T.phases.map(function (ph) {
-      var n = 0, b = 0, v = 0, vmin = Infinity, off = 0;
+      var n = 0, b = 0, v = 0, vmin = Infinity, off = 0, dl = 0;
       frames.forEach(function (fr) {
         if (fr.s < ph.s0 || fr.s >= ph.s1) return;
-        n++; b += Math.abs(fr.beta); v += fr.v; vmin = Math.min(vmin, fr.v); off = Math.max(off, Math.abs(fr.off));
+        n++; b += Math.abs(fr.beta); v += fr.v; vmin = Math.min(vmin, fr.v); off = Math.max(off, Math.abs(fr.off)); dl += fr.dl;
       });
-      return n ? { time: n / 30, beta: b / n, v: v / n, vmin: vmin, off: off } : null;
+      // dl：平均偏離行車線（m，左為正）；乘上這個彎的方向後，正的是往彎內、負的是往彎外
+      return n ? { time: n / 30, beta: b / n, v: v / n, vmin: vmin, off: off, dl: dl / n, inward: dl / n * ph.sg } : null;
     });
     stats.betaAvg = stats.betaN ? stats.betaSum / stats.betaN : 0;
     stats.maxOff = maxOff;
