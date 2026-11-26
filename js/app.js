@@ -53,6 +53,12 @@
  *                       api.card 為 true 表示有這個掛點
  *   overview(p, p, api) 回傳要放在總覽頁工具列下方的節點（例如 js/traits.js 的「車輛特性」）；
  *                       api.overview 為 true 表示有這個掛點
+ *   stage(p, p, api)    回傳另一種車圖（例如 js/chassis3d.js 的立體車架圖）。有外掛提供時，總覽頁的車圖上方
+ *                       多一組「俯視／立體」切換；選立體時這個節點佔滿整列，卡片改排在它下方。
+ *                       外掛可另給 hasStage(p) 說明哪些產品有這種圖；只有選了立體時才會呼叫 stage
+ *   api.changed(card)   這張卡片有幾個欄位和原廠不同
+ *   api.setup(name)     A／B 存檔（name 是 "A" 或 "B"）：{ values: 生效值, at: 存檔時間 }，沒存過是 null
+ *   api.saveSetup(name) 把目前設定存成 A 或 B；api.applySetup(name) 把 A 或 B 套用成目前設定（整頁重畫）
  *   api.values()        目前產品的生效值 { 欄位 id: 字串 }
  *   api.factory()       目前產品的原廠值，格式同上；說明書沒寫原廠值的欄位是空字串
  *   api.pretty(it, v)   把欄位的值寫成給人看的樣子（加上前置文字、正號與單位）
@@ -66,7 +72,10 @@
 
   var CATEGORIES = ["車架", "陀螺儀", "伺服機", "電變", "遙控器"];
   var STORE_KEY = "rc_car_setting:v2";   // v2：只存和原廠不同的設定
-  var CSV_HEADER = ["product_id", "product", "group", "item_id", "item", "value", "unit", "factory"];
+  var CSV_HEADER = ["product_id", "product", "group", "item_id", "item", "value", "unit", "factory", "setup_a", "setup_b"];
+  // A／B 兩組存檔：{ 產品 id: { A: { values: { 欄位 id: 值 }（只存和原廠不同的，和目前設定同格式）, at: 存檔時間 }, B: … } }
+  var SETUP_KEY = "rc_car_setting:setups";
+  var SETUP_NAMES = ["A", "B"];
   var PIN_NAMES = {
     map: "全車", "top-front": "俯視", "top-rear": "俯視", front: "正視", rear: "正視",
     side: "側視", "damper-f": "避震", "damper-r": "避震", gear: "齒輪", links: "全車", car: "位置",
@@ -78,6 +87,7 @@
   var plugins = window.RC_PLUGINS || [];
   var Diagram = window.RCDiagram;   // 沒載入 diagram.js 時頁面照常運作，只是沒有示意圖
   var store = loadStore();
+  var setups = loadSetups();
   var view = { category: CATEGORIES[0], productId: null, cardId: null, pin: null, message: "" };
 
   // 以下只對目前畫面有效，每次整頁重畫都會清空
@@ -91,6 +101,42 @@
   function loadStore() {
     try { return JSON.parse(localStorage.getItem(STORE_KEY)) || {}; }
     catch (e) { return {}; }
+  }
+
+  function loadSetups() {
+    try { return JSON.parse(localStorage.getItem(SETUP_KEY)) || {}; }
+    catch (e) { return {}; }
+  }
+
+  function saveSetups() {
+    try { localStorage.setItem(SETUP_KEY, JSON.stringify(setups)); }
+    catch (e) { /* ignore */ }
+  }
+
+  function setupOf(p, name) {
+    var s = setups[p.id];
+    return s && s[name] ? s[name] : null;
+  }
+
+  // 目前設定存成 A 或 B
+  function saveSetup(p, name) {
+    var copy = {};
+    var mine = stored(p);
+    Object.keys(mine).forEach(function (id) { copy[id] = mine[id]; });
+    (setups[p.id] = setups[p.id] || {})[name] = { values: copy, at: new Date().toISOString() };
+    saveSetups();
+  }
+
+  // 把 A 或 B 套用成目前設定
+  function applySetup(p, name) {
+    var s = setupOf(p, name);
+    if (!s) return false;
+    var copy = {};
+    Object.keys(s.values).forEach(function (id) { copy[id] = s.values[id]; });
+    store[p.id] = copy;
+    saveStore();
+    cache = null;
+    return true;
   }
 
   function saveStore() {
@@ -111,8 +157,10 @@
 
   // eff：生效值（有存值用存值，否則預設值）；fac：原廠值；base：預設值，也就是原廠值，
   // 說明書沒寫原廠值的欄位才用 it.preset。依欄位順序算。
-  function compute(p) {
-    var mine = stored(p), eff = {}, fac = {}, base = {};
+  // mine：要算的那一組存值（省略時是目前設定；A／B 存檔也用同一個算法）
+  function compute(p, mine) {
+    mine = mine || stored(p);
+    var eff = {}, fac = {}, base = {};
     eachItem(p, function (it) {
       if (it.calc) return;
       var f = p.factoryOf ? p.factoryOf(it, eff) : it.factory;
@@ -315,6 +363,13 @@
       factory: function () { return state(p).fac; },
       pretty: pretty,
       open: openCard,
+      changed: function (card) { return itemsOf(p, card).filter(function (it) { return isChanged(p, it); }).length; },
+      setup: function (name) {
+        var s = setupOf(p, name);
+        return s ? { values: compute(p, s.values).eff, at: s.at } : null;
+      },
+      saveSetup: function (name) { saveSetup(p, name); },
+      applySetup: function (name) { if (applySetup(p, name)) render(); },
       set: function (id, value) {
         if (fields[id]) fields[id](String(value));
         else { setValue(p, id, String(value)); refreshLive(); }
@@ -343,9 +398,11 @@
   // 匯出生效值：沒改過的欄位寫原廠值，檔案本身就是一份完整的設定
   function toCsv(p) {
     var st = state(p);
+    var ab = SETUP_NAMES.map(function (name) { var s = setupOf(p, name); return s ? compute(p, s.values).eff : null; });
     var rows = [CSV_HEADER];
     eachItem(p, function (it, grp) {
-      rows.push([p.id, p.name, grp.name, it.id, it.name, st.eff[it.id], it.unit || "", st.fac[it.id]]);
+      rows.push([p.id, p.name, grp.name, it.id, it.name, st.eff[it.id], it.unit || "", st.fac[it.id]]
+        .concat(ab.map(function (eff) { return eff ? eff[it.id] : ""; })));
     });
     return rows.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n";
   }
@@ -388,18 +445,36 @@
       eachItem(p, function (it) { known[p.id].items[it.id] = it; });
     });
 
+    // setup_a／setup_b 欄（舊的匯出檔沒有）：有值的產品，整組 A／B 換成檔案裡的
+    var iAB = SETUP_NAMES.map(function (name) { return head.indexOf("setup_" + name.toLowerCase()); });
+    var fresh = {};
+
+    // 原廠值固定的產品，和原廠值相同就不存，維持「只存不同的」
+    function put(map, entry, it, value) {
+      if (value === "" || (!entry.p.factoryOf && it.factory && sameValue(value, it.factory))) delete map[it.id];
+      else map[it.id] = value;
+    }
+
     var applied = 0, skipped = 0;
     rows.slice(1).forEach(function (r) {
       var entry = known[(r[iP] || "").trim()];
       var it = entry && entry.items[(r[iI] || "").trim()];
       if (!it) { skipped++; return; }
       if (it.calc) return;   // 計算欄位由其他欄位算出來，不用匯入，也不算略過
-      var mine = stored(entry.p), value = (r[iV] || "").trim();
-      // 原廠值固定的產品，和原廠值相同就不存，維持「只存不同的」
-      if (value === "" || (!entry.p.factoryOf && it.factory && sameValue(value, it.factory))) delete mine[it.id];
-      else mine[it.id] = value;
+      put(stored(entry.p), entry, it, (r[iV] || "").trim());
+      SETUP_NAMES.forEach(function (name, k) {
+        var value = iAB[k] < 0 ? "" : (r[iAB[k]] || "").trim();
+        if (value === "") return;
+        var key = entry.p.id + "/" + name;
+        if (!fresh[key]) {
+          fresh[key] = true;
+          (setups[entry.p.id] = setups[entry.p.id] || {})[name] = { values: {}, at: new Date().toISOString() };
+        }
+        put(setups[entry.p.id][name].values, entry, it, value);
+      });
       applied++;
     });
+    if (Object.keys(fresh).length) saveSetups();
     saveStore();
     cache = null;
     return { applied: applied, skipped: skipped };
@@ -784,6 +859,12 @@
     ].concat(lines).concat(pluginNodes("card", p, card)));
   }
 
+  // 總覽頁車圖的顯示方式（俯視／立體）只是這台手機的偏好，存在另一個 key，讀寫失敗時用俯視
+  var VIEW_KEY = "rc_car_setting:stage";
+  function stageMode() {
+    try { return localStorage.getItem(VIEW_KEY) === "3d" ? "3d" : "map"; } catch (e) { return "map"; }
+  }
+
   function renderStage(p, cards) {
     var used = {};
     function slot(name) {
@@ -792,7 +873,31 @@
       used[card.id] = true;
       return cardButton(p, card);
     }
+    // 立體圖畫起來比較重，只在選了立體時才建
+    var hasAlt = plugins.some(function (pl) { return pl.stage && (!pl.hasStage || pl.hasStage(p)); });
+    var mode = hasAlt ? stageMode() : "map";
+    var alt = mode === "3d" ? pluginNodes("stage", p, p)[0] : null;
+    if (!alt) mode = "map";
+    var toggle = hasAlt ? el("div", { class: "seg stage-toggle", role: "group", "aria-label": "車圖顯示方式" }, [["map", "俯視"], ["3d", "立體"]].map(function (m) {
+      return el("button", {
+        type: "button", class: "seg-btn" + (mode === m[0] ? " is-on" : ""), "aria-pressed": mode === m[0] ? "true" : "false", text: m[1],
+        onclick: function () {
+          if (mode === m[0]) return;
+          try { localStorage.setItem(VIEW_KEY, m[0]); } catch (e) { /* ignore */ }
+          render();
+        }
+      });
+    })) : null;
+    if (mode === "3d") {
+      // 立體圖佔滿整列；卡片照「車頭到車尾」的順序排在下面
+      var order = ["t1", "t2", "l1", "r1", "l2", "r2", "l3", "r3", "l4", "r4", "l5", "r5", "b1", "b2"];
+      var listed = order.map(slot).filter(function (n) { return n; });
+      var others = cards.filter(function (c) { return !used[c.id]; }).map(function (c) { return cardButton(p, c); });
+      return el("div", { class: "stage stage-3d" }, [toggle, alt, el("div", { class: "card-grid" }, listed.concat(others)),
+        el("div", { class: "stage-side" }, [diagramBox(p, "side")])]);
+    }
     var stage = el("div", { class: "stage" }, [
+      toggle,
       el("div", { class: "stage-row" }, [slot("t1"), slot("t2")]),
       el("div", { class: "stage-mid" }, [
         el("div", { class: "stage-col" }, ["l1", "l2", "l3", "l4", "l5"].map(slot)),

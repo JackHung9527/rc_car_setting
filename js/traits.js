@@ -279,12 +279,25 @@
   }
 
   // 傾向圖：沒有任何一句原書的敘述帶方向時不畫
-  function renderMeters(all) {
+  // 每個傾向的格數：{ 傾向 id: { up: 增加幾格, down: 減少幾格 } }
+  function countOf(all) {
     var count = {};
     METERS.forEach(function (m) { count[m.id] = { up: 0, down: 0 }; });
     all.forEach(function (st) {
       st.signs.forEach(function (sg) { if (count[sg.id]) count[sg.id][sg.up ? "up" : "down"] += st.weight; });
     });
+    return count;
+  }
+
+  // 目前設定的傾向格數，給其他外掛用（例如 js/corner3d.js 的跑彎示意）
+  function tally(p, values, factory, pretty) {
+    var all = [];
+    evaluate(p, values, factory, pretty).findings.forEach(function (f) { all = all.concat(f.sts); });
+    return countOf(all);
+  }
+
+  function renderMeters(all) {
+    var count = countOf(all);
     if (!METERS.some(function (m) { return count[m.id].up || count[m.id].down; })) return null;
 
     var box = el("div", { class: "tr-box" }, [
@@ -426,5 +439,5 @@
   });
 
   // 給測試與除錯用
-  window.RCTraits = { evaluate: evaluate };
+  window.RCTraits = { evaluate: evaluate, tally: tally };
 })();

@@ -1,0 +1,170 @@
+/* 立體車架圖（js/chassis3d.js）。線條與面的顏色來自 vendor/anatomy-kit/iso.css 的 --anatomy-* 變數，
+   這裡改成和整站一致的深色：底色和方塊一樣（零件的填色要和底色相同，才能蓋住後面的東西），
+   線條偏銀白，和原廠不同的零件用整站的橘色（--changed），手指或滑鼠停在零件上時用紅色（--accent） */
+
+.c3 {
+  --anatomy-paper: #0e0f10;
+  --anatomy-card: #0e0f10;
+  --anatomy-face: #17181a;
+  --anatomy-top: #1d1e21;
+  --anatomy-shade-0: #0f1011;
+  --anatomy-shade-1: #131416;
+  --anatomy-shade-2: #17181a;
+  --anatomy-shade-3: #1b1c1f;
+  --anatomy-lit-top: #2a2c30;
+  --anatomy-lit-shade: #202226;
+  --anatomy-hi: #d9dce1;
+  --anatomy-mid: #80858d;
+  --anatomy-lo: #4a4e55;
+  --anatomy-faint: #2c2f34;
+  --anatomy-halo: #000000;
+  margin: 0;
+  border: 1px solid var(--frame);
+  background: var(--anatomy-paper);
+  box-shadow: 0 0 5px #444444;
+}
+.c3-head, .c3-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.c3-fig { color: var(--text); font-weight: 700; letter-spacing: 0.04em; }
+.c3-readout { font-variant-numeric: tabular-nums; text-align: right; }
+.c3-key::before { content: ""; display: inline-block; width: 10px; height: 2px; margin: 0 5px 3px 0; background: var(--changed); vertical-align: middle; }
+.c3-svg { touch-action: manipulation; }
+.c3-part { cursor: pointer; }
+.c3-part.is-changed .iso-edge, .c3-part.is-changed .iso-line[data-tone="hi"] { stroke: var(--changed); }
+.c3-part.is-hot .iso-edge, .c3-part.is-hot .iso-line[data-tone="hi"] { stroke: var(--accent); }
+.stage-3d { display: grid; gap: 6px; }
+.stage-toggle { justify-content: flex-start; }
+
+/* 跑彎示意（js/corner3d.js）：三段的格數、正在跑的那一段亮起來 */
+.c3-stack { display: grid; gap: 6px; }
+.c3-phases { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 0 8px; }
+.c3-phase { display: flex; flex-direction: column; gap: 2px; padding: 5px 6px; border: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.c3-phase b { color: var(--text); font-size: 13px; }
+.c3-phase.is-push { box-shadow: inset 0 -2px 0 #6fa8ff; }
+.c3-phase.is-loose { box-shadow: inset 0 -2px 0 var(--accent); }
+.c3-phase.is-now { border-color: var(--text); }
+.c3-note { margin: 6px 10px 8px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.c3-skid { stroke: var(--anatomy-lo); stroke-width: 1.6; opacity: 0.8; }
+
+/* 直線與過彎的前軸比較（js/compare3d.js）：兩欄是兩組設定，上排直線、下排過彎 */
+.cp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 8px; }
+.cp-colhead { display: flex; }
+.cp-pick { width: 100%; min-height: 40px; padding: 4px 6px; border: 1px solid var(--frame); border-radius: 0; background: var(--field); color: var(--text); font-size: 16px; font-weight: 700; }
+.cp-cell { display: grid; gap: 2px; padding-bottom: 4px; border: 1px solid var(--line); }
+.cp-svg { display: block; width: 100%; height: auto; }
+.cp-row { display: grid; grid-template-columns: auto auto; justify-content: space-between; gap: 0 6px; padding: 0 6px; font-size: 12px; color: var(--muted); }
+.cp-who { color: var(--muted); }
+.cp-num { color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.cp-edge { grid-column: 1 / -1; }
+.cp-diff { grid-column: 1 / -1; margin: 6px 0 0; font-size: 12px; line-height: 1.5; color: var(--gold); }
+.cp-controls { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 8px 0; }
+.cp-step { display: flex; align-items: center; gap: 6px; }
+.cp-label { font-size: 13px; color: var(--muted); }
+.cp-val { min-width: 40px; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cp-bank { display: grid; gap: 6px; padding: 8px 8px 0; }
+.cp-slot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cp-slot-name { min-width: 92px; font-size: 13px; font-weight: 700; color: var(--text); }
+.c3-needle { stroke-width: 1.1; }
+.cp-svg { overflow: hidden; }
+
+/* 比較圖改成動畫（2026-11-26）：左格藍、右格橘，下拉選單、數字、曲線用同一個顏色對應 */
+.c3-compare { --cp0: #7fb2ff; --cp1: var(--changed); }
+.cp-heads { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 0 8px; }
+.cp-colhead { border-top: 3px solid var(--cp0); }
+.cp-colhead.cp-col1 { border-top-color: var(--cp1); }
+.cp-timeline { display: flex; align-items: center; gap: 8px; padding: 8px 8px 4px; }
+.cp-phase { min-width: 72px; font-size: 14px; font-weight: 700; color: var(--text); }
+.cp-bar { flex: 1; height: 4px; background: var(--line); }
+.cp-bar-in { display: block; height: 100%; background: var(--text); }
+.cp-play { min-width: 64px; }
+.cp-cell.cp-col0 .cp-num { color: var(--cp0); }
+.cp-cell.cp-col1 .cp-num { color: var(--cp1); }
+.cp-chartbox { margin: 6px 8px 0; padding: 4px 6px 2px; border: 1px solid var(--line); }
+.cp-chart-title { margin: 0; font-size: 12px; color: var(--muted); }
+.cp-chart { display: block; width: 100%; height: auto; }
+.cp-band { fill: rgba(255, 255, 255, 0.05); }
+.cp-frame { fill: none; stroke: var(--line); stroke-width: 1; }
+.cp-gline { stroke: rgba(255, 255, 255, 0.1); stroke-width: 1; }
+.cp-axis { fill: var(--muted); font-size: 10px; }
+.cp-line { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.cp-line.cp-col0, .cp-dot.cp-col0 { stroke: var(--cp0); }
+.cp-line.cp-col1, .cp-dot.cp-col1 { stroke: var(--cp1); }
+.cp-dot { fill: var(--anatomy-paper); stroke-width: 2; }
+.cp-playhead { stroke: var(--text); stroke-width: 1; opacity: 0.6; }
+.c3-compare .cp-diff { margin: 6px 8px 0; }
+
+/* 賽道模擬（js/trackview.js）：藍色車是左邊選的設定、橘色車是右邊選的設定（和前軸比較同一組顏色） */
+.tv { --cp0: #7fb2ff; --cp1: var(--changed); }
+.tv-stage { position: relative; overflow: hidden; }
+.tv-svg { display: block; width: 100%; height: auto; overflow: hidden; }
+.tv-road { fill: #23262b; stroke: none; }
+.tv-car.tv-c0 .iso-edge, .tv-car.tv-c0 .iso-crease { stroke: var(--cp0); }
+.tv-car.tv-c1 .iso-edge, .tv-car.tv-c1 .iso-crease { stroke: var(--cp1); }
+.tv-car.tv-c0 .iso-top { fill: #26324a; }
+.tv-car.tv-c1 .iso-top { fill: #4a3220; }
+.tv-mark { fill: none; stroke-width: 1.6; opacity: 0.55; stroke-linecap: round; }
+.tv-mark.tv-c0 { stroke: var(--cp0); }
+.tv-mark.tv-c1 { stroke: var(--cp1); }
+.tv-mini { position: absolute; right: 6px; top: 6px; width: 34%; max-width: 150px; height: auto; background: rgba(0, 0, 0, 0.6); border: 1px solid var(--line); }
+.tv-mini-road { fill: none; stroke: #3a3e45; stroke-linejoin: round; }
+.tv-mini-dot { stroke: #000; stroke-width: 1; }
+.tv-mini-dot.tv-c0 { fill: var(--cp0); }
+.tv-mini-dot.tv-c1 { fill: var(--cp1); }
+.tv-clock { font-variant-numeric: tabular-nums; }
+.tv-live, .tv-sum { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 2px 8px; margin: 6px 8px 0; padding: 6px 8px; border: 1px solid var(--line); font-size: 13px; }
+.tv-h { font-size: 12px; font-weight: 700; color: var(--muted); }
+.tv-k { color: var(--muted); }
+.tv-v { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.tv-h.tv-c0, .tv-h.tv-c1 { text-align: right; }
+.tv-c0.tv-v, .tv-h.tv-c0 { color: var(--cp0); }
+.tv-c1.tv-v, .tv-h.tv-c1 { color: var(--cp1); }
+.tv-notes { margin: 8px 8px 8px; }
+.tv-stages { display: grid; gap: 4px; }
+.tv-tag { position: absolute; left: 6px; top: 6px; padding: 2px 8px; border: 1px solid currentColor; background: rgba(0, 0, 0, 0.6); font-size: 12px; font-weight: 700; }
+.tv-tag.tv-c0 { color: var(--cp0); }
+.tv-tag.tv-c1 { color: var(--cp1); }
+.tv-mode { margin-left: auto; }
+
+/* 賽道模擬：設定說明、懸吊即時、A／B 存檔 */
+.tv .cp-bank { padding: 8px 8px 0; }
+.tv-sync { margin: 4px 8px 0; }
+.tv-sync-line { margin: 2px 0; font-size: 12px; line-height: 1.45; }
+.tv-sync-line.tv-c0 { color: var(--cp0); }
+.tv-sync-line.tv-c1 { color: var(--cp1); }
+.tv-flash { margin: 4px 0; padding: 4px 8px; border: 1px solid var(--gold); color: var(--gold); font-size: 12px; line-height: 1.45; }
+.tv-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0; padding: 6px 8px; border: 1px solid var(--accent); font-size: 12px; line-height: 1.45; }
+.tv-sus { margin: 6px 8px 0; padding: 4px 6px 6px; border: 1px solid var(--line); }
+.tv-sus-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+.tv-sus-col { min-width: 0; }
+.tv-sus-head { display: block; font-size: 12px; font-weight: 700; color: var(--text); }
+.tv-sus-cell { margin-top: 2px; }
+.tv-sus-svg { display: block; width: 100%; height: auto; background: #050506; border: 1px solid var(--line); }
+.tv-sus-num { display: block; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tv-sus-num.tv-c0 { color: var(--cp0); }
+.tv-sus-num.tv-c1 { color: var(--cp1); }
+.tv-sus-cap { display: block; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.tv-sus-chart { border: 1px solid var(--line); background: #050506; }
+.tv-sus-ground { stroke: var(--frame); stroke-width: 1; }
+.tv-sus-tire { fill: #1c1d20; stroke: var(--frame); stroke-width: 1; }
+.tv-sus-groove { stroke: #33363b; stroke-width: 1; }
+.tv-sus-knuckle { stroke: var(--dg-part); stroke-width: 4; stroke-linecap: round; }
+.tv-sus-ref { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.7; }
+.tv-sus-shell { fill: none; stroke-width: 1.4; stroke-linejoin: round; opacity: 0.85; }
+.tv-sus-shell.tv-c0 { stroke: var(--cp0); }
+.tv-sus-shell.tv-c1 { stroke: var(--cp1); }
+.tv-sus-plate { fill: #2b2d31; stroke: var(--silver); stroke-width: 1; }
+.tv-sus-plate.tv-sus-hit { stroke: var(--accent); stroke-width: 2; }
+.tv-sus-block { fill: #1e2024; stroke: var(--dg-part); stroke-width: 1; }
+.tv-sus-arm { fill: none; stroke: var(--silver); stroke-width: 2.4; stroke-linecap: round; }
+.tv-sus-rod { stroke: var(--silver); stroke-width: 1.6; }
+.tv-sus-shock { stroke: var(--gold); stroke-width: 5; stroke-linecap: round; }
+.tv-sus-coil { fill: none; stroke: var(--text); stroke-width: 1.1; stroke-linejoin: round; }
+.tv-sus-collar { stroke: var(--gold); stroke-width: 2; }
+.tv-sus-pin { fill: #000; stroke: var(--silver); stroke-width: 1; }
