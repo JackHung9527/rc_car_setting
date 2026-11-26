@@ -56,7 +56,7 @@
     "終傳比決定極速：馬達最高約 36000 rpm（估計）÷ 終傳比 × 輪胎周長；終傳比數字越大，輪速上升越快（扭力大）",
     "差速器越接近鎖死（齒輪差速器的油越稠、LSD、滾珠），甩尾中內側後輪越不會空轉，牽引力越多（鎖死程度是估計）",
     "輪胎配方（PST-F／PST-R 等名稱）沒有數字可換算，兩台車用同一組輪胎抓地力",
-    "駕駛：兩台車用同一套規則，跑同一條行車線（外側進彎、彎中貼內側、外側出彎；S 彎在兩彎之間沿著下一彎的外側進彎）。轉向照行車線往前看，油門照彎的半徑決定：彎中的目標車速約 2 m/s × √半徑，彎前太快就煞車（電變煞車，力量是估計），彎中用油門維持約 26° 的甩尾角，角度太大只收油、不煞車，車尾還沒滑出去就補油把它甩出去",
+    "駕駛：兩台車用同一套規則，跑同一條行車線（外側進彎、彎中貼內側、外側出彎；S 彎在兩彎之間沿著下一彎的外側進彎）。轉向照行車線往前看，油門照彎的半徑決定：彎中的目標車速約 2 m/s × √半徑，彎前太快就煞車（電變煞車，力量是估計）。甩尾角照入彎／彎中／出彎平順變化：入彎慢慢加到約 26°、彎中維持、出彎慢慢收回 0；甩尾中油門保持穩定（讓後輪一直空轉），角度主要靠方向盤反打控制，油門與煞車都不會瞬間切換（約 0.25 秒從全開到全煞）",
     "駕駛會修正：設定讓車子推頭或甩尾，他就多補油或收油，所以兩台車的路線差得不多，差別主要在甩尾角、車速與偏離行車線多少（往彎內或往彎外）。用完全相同的操作重播會因為甩尾本身不穩定而亂轉，不能拿來比較"
   ];
 
@@ -323,8 +323,9 @@
   // 數值是在 Node 裡用原廠值與六種變化掃描出來的（tools/sim-check.mjs），每一組都要跑得完一圈
   // cv：彎中的目標車速＝cv × √半徑（m/s），半徑越大的彎跑得越快（等於彎中的側向加速度固定，約 cv² m/s²）
   // kick／kickB：彎裡車尾還沒滑出去（甩尾角小於 kickB）時，油門至少踩到 kick 把車尾甩出去（power over），S 彎換邊靠它
-  var DRIVER = { look0: 0.904, lookV: 0.058, theta: 1.069, chi: 2.761, chiMax: 0.618, yawD: 0.177, beta: 0.462, vS: 4.6, vC: 2.07, cv: 2.016,
-    dB: 1.189, kB: 1.261, kP: 2.488, kI: 0.106, brake: 0.4, kick: 0.267, kickB: 0.148, dP: 0.473, turnAhead: 6 };
+  var DRIVER = { look0: 0.82, lookV: 0.107, theta: 0.969, chi: 1, chiMax: 0.73, yawD: 0.287, beta: 0.49, vS: 4.6, vC: 2.07,
+    cv: 2.046, bLead: 0.256, tF: 0.349, kV: 0.261, tMin: 0.05, thrRate: 10, kB: 2.195, kP: 1.682,
+    brake: 0.379, kick: 0.775, kickB: 0.087, dP: 0.199, dB: 0.728, turnAhead: 17 };
 
   /* ---------- 模擬一圈 ---------- */
 
@@ -388,8 +389,19 @@
       // 看得比車子腳下遠一點，S 彎換邊時車尾往下一個彎甩出去才不會被當成甩錯邊
       var kNear = T.pts[idx(i + Math.round(D.turnAhead))].k;
       var turn = Math.abs(kNear) > 0.08 ? Math.sign(kNear) : Math.abs(kSigned) > 0.08 ? Math.sign(kSigned) : 0;
+      // 目標甩尾角：照這個彎的入彎／彎中／出彎平順變化（往前多看 bLead m，甩起來要時間）：入彎從 0 慢慢加到 beta，
+      // 彎中維持，出彎慢慢收到 0。甩尾方向用這個彎的方向
+      var betaT = D.beta * corner, phT = T.closed ? null : phaseAt(T, travelled + D.bLead);
+      if (!T.closed) {
+        betaT = 0;
+        if (phT) {
+          var pr = (travelled + D.bLead - phT.s0) / Math.max(0.05, phT.s1 - phT.s0);
+          betaT = D.beta * (phT.kind === "entry" ? smooth(0, 1, pr) : phT.kind === "mid" ? 1 : 1 - smooth(0, 1, pr));
+          turn = phT.sg;
+        }
+      }
       var betaDir = turn ? -turn * beta : Math.abs(beta);
-      var betaT = D.beta * corner;
+      if (Math.abs(beta) > 0.2) { st.lastDrift = t; st.lastSide = -Math.sign(beta); }
       // 轉向：前輪對準前軸實際的行進方向，再加一點修正把行進方向帶回行車線（陀螺儀輔助反打的效果）
       var look = D.look0 + D.lookV * v;
       // 過了終點：車子超過最後一點多少，瞄準點也往前推多少
@@ -399,31 +411,41 @@
       var course = Math.atan2(tp.y - st.y, tp.x - st.x);
       var chiErr = wrap(course - (st.yaw + Math.atan2(st.vy, Math.max(0.3, Math.abs(st.vx)))));
       var thetaF = Math.atan2(st.vy + par.a * st.r, Math.max(0.3, st.vx));
-      var steerCmd = clamp(D.theta * thetaF + clamp(D.chi * chiErr, -D.chiMax, D.chiMax) - D.yawD * st.r - turn * D.kB * Math.max(0, betaDir - betaT), -55 * D2R, 55 * D2R);
+      var steerCmd = clamp(D.theta * thetaF + clamp(D.chi * chiErr, -D.chiMax, D.chiMax) - D.yawD * st.r - turn * D.kB * (betaDir - betaT), -55 * D2R, 55 * D2R);
       // 油門：直線照目標車速，後輪滑移超過 12% 就收（像循跡控制）；彎中用油門維持甩尾角（目標 30°，超過就收）
       var vCorner = T.closed ? D.vS - D.vC : clamp(D.cv * Math.sqrt(surf / Math.max(0.05, kAhead)), 1.5, vStraight);
       var vTarget = Math.min(par.vmax * 0.95, vStraight - (vStraight - vCorner) * corner);
       var slip = (st.vw - st.vx) / Math.max(0.5, st.vx);
       var thrCmd;
-      if (corner > 0.15) {
-        st.thrI = clamp((st.thrI || 0.3) + D.kI * (betaT - betaDir) * dt, 0.05, 0.9);
-        // 甩尾角太大只收油，不踩煞車（彎中踩煞車車速一掉，甩尾就斷了）
-        thrCmd = Math.max(0.05, st.thrI + D.kP * (betaT - betaDir));
-        if (corner > 0.5 && betaDir > -0.02 && betaDir < D.kickB) thrCmd = Math.max(thrCmd, D.kick);
+      if (corner > 0.15 || betaT > 0.05) {
+        // 甩尾中油門穩定：基本開度 tF，照車速差與甩尾角差微調，不低於 tMin（讓後輪一直空轉，甩尾不會斷）；
+        // 甩尾角主要靠方向盤（上面的 kB 反打）控制，不是靠一收一放油門
+        var tMin = betaT > 0.15 ? D.tMin : 0.05;
+        thrCmd = clamp(D.tF + D.kV * (vTarget - st.vx) + D.kP * (betaT - betaDir), tMin, 1);
+        if (betaT > 0.1 && betaDir > -0.02 && betaDir < D.kickB) thrCmd = Math.max(thrCmd, D.kick);
         if (betaDir < -0.08) thrCmd = 0.15;
         // 甩尾中車速還是比這個彎快很多（漸緊彎後段收緊）：輕點煞車把速度帶下來
         if (st.vx > vTarget + D.dB) thrCmd = -Math.min(D.brake * 0.5, 0.9 * (st.vx - vTarget - D.dB));          // 甩錯邊：先收油，等車尾擺過來
         if (st.vx > vTarget + 1) thrCmd = Math.min(thrCmd, 0.15);
         // 進彎前還沒甩起來、車速又比目標快：先煞車把速度帶下來
         // （車尾已經往哪一邊滑出去的時候不煞車：S 彎換邊時煞車會讓甩尾斷掉；只快一點點也不煞，交給補油甩出去）
-        if (st.vx > vTarget + D.dP && Math.abs(beta) < 0.1) thrCmd = -Math.min(D.brake, 0.9 * (st.vx - vTarget));
+        // 反方向的連續彎換邊時（最近 0.6 秒內還在往另一邊甩）也不煞，讓車尾直接甩到另一邊；同方向的連續彎照樣煞
+        var swing = t - (st.lastDrift || -9) < 0.6 && st.lastSide && turn && st.lastSide !== turn;
+        // 煞車有遲滯：開始煞之後要降到比目標快不到 dP 的一半才放開，不然會在門檻上一踩一放
+        var preB = st.vx > vTarget + (st.braking ? D.dP * 0.5 : D.dP) && Math.abs(beta) < 0.1 && !swing;
+        st.braking = preB;
+        if (preB) thrCmd = -Math.min(D.brake, 0.9 * (st.vx - vTarget));
       } else {
         thrCmd = clamp(0.25 + 0.6 * (vTarget - st.vx), 0, 1);
         // 彎前比目標車速快：踩煞車（負的油門），越快踩越深
-        if (st.vx > vTarget + 0.25) thrCmd = -Math.min(D.brake, 0.9 * (st.vx - vTarget));
+        var preS = st.vx > vTarget + (st.braking ? 0.1 : 0.25);
+        st.braking = preS;
+        if (preS) thrCmd = -Math.min(D.brake, 0.9 * (st.vx - vTarget));
         if (slip > 0.12) thrCmd = Math.min(thrCmd, st.thr - dt * 6);
       }
-      st.thr = thrCmd < 0 ? Math.max(-1, thrCmd) : clamp(thrCmd, 0.05, 1);
+      thrCmd = thrCmd < 0 ? Math.max(-1, thrCmd) : clamp(thrCmd, 0.05, 1);
+      // 油門與煞車都不會瞬間切換：每秒最多變化 thrRate（扳機從全開到全煞約 0.25 秒），不然會在煞車與油門之間來回抖
+      st.thr = st.thr + clamp(thrCmd - st.thr, -D.thrRate * dt, D.thrRate * dt);
       if (opt.fixed) { st.thr = opt.fixed.thr; steerCmd = opt.fixed.steer; }
       if (replay) {
         if (step < replay.length) {
