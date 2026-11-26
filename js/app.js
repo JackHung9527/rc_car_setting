@@ -798,7 +798,8 @@
         drawPin();
       },
       touch: function (it) {
-        var kind = kinds.indexOf(it.viz) >= 0 ? it.viz : pin.kind;
+        // 有立體特寫時，原本設成「一調就跳到原廠圖」的欄位（墊片、孔位、方向）留在立體圖，立體圖已經畫得出它們
+        var kind = kinds.indexOf(it.viz) >= 0 && !(closeup && it.viz === "sheet") ? it.viz : pin.kind;
         // 使用者自己切到原廠圖之後，調有原廠圖的欄位就留在原廠圖，不要又跳回示意圖
         if (pin.kept && it.fig) kind = "sheet";
         // 正在看原廠圖，但這個欄位在圖上沒有位置：回到這張卡片的第一種示意圖

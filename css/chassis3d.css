@@ -205,3 +205,6 @@
 .th-cmp { margin: 8px 0 10px; }
 .th-cmp-note { margin: 6px 8px 8px; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .tc3 .c3-close-svg { max-height: 230px; }
+
+/* 彈簧的顏色與線徑（js/chassis3d.js 依「彈簧顏色」「線徑」欄位寫在 style 上） */
+.c3-spring .iso-line { stroke: currentColor; stroke-width: var(--c3-spring-w, 1.1px); }

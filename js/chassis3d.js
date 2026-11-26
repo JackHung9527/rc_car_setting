@@ -54,13 +54,18 @@
   function Scene(P) { this.P = P; this.V = G.viewOf(P); this.items = []; }
   Scene.prototype.put = function (at, svg, o) {
     o = o || {};
-    this.items.push({ layer: o.layer == null ? 3 : o.layer, key: dot(at, this.V) + (o.bias || 0), svg: svg, part: o.part || "" });
+    this.items.push({ layer: o.layer == null ? 3 : o.layer, key: dot(at, this.V) + (o.bias || 0), svg: svg, part: o.part || "", at: at });
   };
   Scene.prototype.html = function (opt) {
     this.items.sort(function (a, b) { return a.layer - b.layer || a.key - b.key; });
     var changed = (opt && opt.changed) || {};
     var hot = opt && opt.hot;
-    return this.items.map(function (it) {
+    // 剖面（opt.cut）：x 在 x0～x1 之間、位置高過 z 的零件不畫（輪胎與調車台照畫），用來看被上板蓋住的擺臂座、搖臂
+    var cut = opt && opt.cut;
+    return this.items.filter(function (it) {
+      if (!cut || it.layer < 2 || /wheel/.test(it.part)) return true;
+      return !(it.at[0] >= cut[0] && it.at[0] <= cut[1] && it.at[2] > cut[2]);
+    }).map(function (it) {
       if (!it.part) return it.svg;
       var isHot = Array.isArray(hot) ? hot.indexOf(it.part) >= 0 : hot === it.part;
       var cls = "c3-part" + (changed[it.part] ? " is-changed" : "") + (isHot ? " is-hot" : "");
@@ -217,6 +222,27 @@
       var a = C(x, y, z0), b = C(x, y, z1);
       sc.put(lerp(a, b, 0.5), S(rod(P, a, b, r || 2.4, 16), { tone: tone || "mid" }), { part: part });
     }
+    // 沒有經過 derive() 的欄位直接讀原始值（paramsOf 放在 par.raw）
+    var raw = par.raw || {};
+    function rawNum(id, d) { var x = parseFloat(String(raw[id] == null ? "" : raw[id]).replace(/^[#+]/, "")); return isFinite(x) ? x : d; }
+    function clampN(x, a, b) { return Math.max(a, Math.min(b, x)); }
+    // 墊片：沿 axis 從 c 疊 t mm（0 就不畫），每 1 mm 畫一道接縫
+    function washers(c, axis, t, r, part, bias) {
+      if (!(t > 0.05)) return;
+      var F = G.frameAlong(c, unit(axis)), seams = "";
+      for (var w = 1; w < t - 0.05; w += 1) seams += G.arcOf(F, w, r, P);
+      sc.put(add(c, mul(unit(axis), t / 2)), S(G.disc(0, t, r, F, P), { tone: "lo", inner: seams ? L(seams, { tone: "faint" }) : "" }), { part: part, bias: bias || 2.5 });
+    }
+    // 可調拉桿：中間是六角套筒，兩端露出 exposed mm 的牙，露出越多套筒越短（拉桿長度不變時）
+    function turnbuckle(a, b, exposed, r, part, bias) {
+      var d = sub(b, a), Lq = len(d), u = unit(d);
+      var e = clampN(exposed, 1, Lq / 2 - 2.5);
+      var s0 = add(a, mul(u, e)), s1 = sub(b, mul(u, e));
+      var svg = S(rod(P, a, b, r * 0.62, 10), { tone: "mid" });
+      svg += S(G.disc(0, len(sub(s1, s0)), r + 1, G.frameAlong(s0, u), P, { steps: 6 }), { tone: "hi" });
+      svg += S(ball(P, a, r + 1.1), { tone: "mid" }) + S(ball(P, b, r + 1.1), { tone: "mid" });
+      sc.put(lerp(a, b, 0.5), svg, { part: part, bias: bias || 1.5 });
+    }
 
     /* ---------------- 調車台（opt.noBoard 時不畫：網站的小圖示用，見 tools/make-icon.mjs） ---------------- */
     var B = BOARD;
@@ -283,6 +309,13 @@
       if (front) kp = unit(rotAxis(kp, [0, side, 0], -caster));
       var M = sub(center, mul(axle, Wt / 2 + 5));
       var lowBall = sub(M, mul(kp, 12.5)), upBall = add(M, mul(kp, 13.5));
+      // 輪座的墊片（前：上、下球頭與轉向臂；後：上方的墊片），墊片越厚球頭離輪座越遠
+      var tUp = front ? rawNum("fu_top_spacer", 0) : rawNum("ru_spacer", 0), tLow = front ? rawNum("fu_bottom_spacer", 0) : 0;
+      // 後輪座上方的孔 A／B（孔 B 在孔 A 上方 4 mm，估）
+      if (!front && /B/.test(raw.ru_hole || "")) upBall = add(upBall, mul(kp, 4));
+      var upSeat = upBall, lowSeat = lowBall;
+      upBall = add(upBall, mul(kp, tUp));
+      lowBall = sub(lowBall, mul(kp, tLow));
       var arm = front ? "front-arm" : "rear-arm", mount = front ? "front-mount" : "rear-mount";
       var up = front ? "front-upright" : "rear-upright", wpart = front ? "front-wheel" : "rear-wheel";
       var far = side < 0;
@@ -300,12 +333,33 @@
       // 插銷兩端與避震孔
       armSvg += S(rod(P, sub(pA, mul(CU, 3)), add(pB, mul(CU, 3)), 1.3, 12), { tone: "lo" });
       sc.put(lerp(mid, lowBall, 0.45), armSvg, { part: arm, bias: -1 });
+      // 下擺臂外端的拉桿頭露出長度（f_lower_arm_len／r_lower_arm_len）：外端多一截牙
+      var lowExp = front ? rawNum("f_lower_arm_len", 13) : rawNum("r_lower_arm_len", 13);
+      var stubDir = unit(sub(lowBall, mid)), stubLen = clampN(lowExp * 0.35, 1.5, 8);
+      sc.put(sub(lowBall, mul(stubDir, stubLen / 2 + 2)), S(G.disc(-stubLen - 2, -2, 1.4, G.frameAlong(lowBall, stubDir), P, { steps: 10 }), { tone: "hi" }), { part: arm, bias: 1.2 });
       // 擺臂座（鋁製橫條，跨左右兩側；每個角落畫一次一半）
-      pinX.forEach(function (px) {
-        var c = [px, side * 15, 5.75 + (front ? 0 : 1)];
+      pinX.forEach(function (px, pi) {
+        // 擺臂座 F／R：前擺臂座 F 是 X +136、R 是 +103；後擺臂座 F 是 −112、R 是 −145
+        var key = (front ? "fsm_" : "rsm_") + ((front ? pi === 1 : pi === 1) ? "f_" : "r_");
+        var tSp = rawNum(key + "spacer", 0);
+        var z0 = front ? 0 : 1;
+        var c = [px, side * 15, 5.75 + z0 + tSp];
         var b = chBox(c, [15, 3.5, 3.25], { u: CV, v: CU, r: 1 });
-        var screws = dots([k.iso(C(px, side * 8, 9 + (front ? 0 : 1)), P), k.iso(C(px, side * 26, 9 + (front ? 0 : 1)), P)], { size: 0.5, tone: "mid" });
-        sc.put(C(px, side * 15, 9), S(b.paths, { tone: "hi", crease: "lo" }) + screws, { part: mount, bias: -2 });
+        var topZ = 9 + z0 + tSp;
+        var screws = dots([k.iso(C(px, side * 8, topZ), P), k.iso(C(px, side * 26, topZ), P)], { size: 0.5, tone: "mid" });
+        // 軸套：刻度每 0.5 往外移 1 mm（刻度與軸套的對應見資料檔的說明，位移量是估計）；△／▽ 是擺臂座的方向，畫成頂面的三角記號
+        var base = { fsm_f_: 4, fsm_r_: 4, rsm_f_: 12, rsm_r_: 13 }[key];
+        var ins = C(px, side * (15 + clampN((rawNum(key + "pos", base) - base) * 2, -6, 6)), topZ + 0.1);
+        var insF = { o: ins, a: CA, u: CU, v: CV };
+        var mark = S(G.disc(0, 0.6, 2.3, insF, P), { tone: "lo" });
+        var up = String(raw[key + "dir"] || (front ? "▽" : (key === "rsm_r_" ? "△" : "▽"))) === "△";
+        var tri = [[0, side * 24], [0, side * 20], [0, side * 22]].map(function (q, i) { return C(px + (i === 2 ? (up ? 2.6 : -2.6) : 0) + (i < 2 ? (up ? -1.3 : 1.3) : 0), q[1], topZ + 0.05); });
+        mark += L(path(tri.map(function (q) { return k.iso(q, P); }), true), { tone: "hi" });
+        sc.put(C(px, side * 15, topZ), S(b.paths, { tone: "hi", crease: "lo" }) + screws + mark, { part: mount, bias: -2 });
+        if (tSp > 0.05) {
+          var wsb = chBox([px, side * 15, 2.5 + z0 + tSp / 2], [14, 3.2, tSp / 2], { u: CV, v: CU, r: 1 });
+          sc.put(C(px, side * 15, 2.5 + z0), S(wsb.paths, { tone: "lo" }), { part: mount, bias: -2.5 });
+        }
         if (!front) sc.put(C(px, side * 15, 2.5), S(chBox([px, side * 15, 3], [15, 3.5, 0.5], { u: CV, v: CU }).paths, { tone: "lo" }), { part: mount, bias: -3 });
       });
 
@@ -315,6 +369,13 @@
       sc.put(M, kn, { part: up, bias: 1 });
       sc.put(lowBall, S(ball(P, lowBall, 3.1), { tone: "hi" }), { part: arm, bias: 2 });
       sc.put(upBall, S(ball(P, upBall, 3.1), { tone: "hi" }), { part: up, bias: 2 });
+      washers(upSeat, kp, tUp, 3.6, up, 2.2);
+      washers(lowBall, kp, tLow, 3.6, up, 2.2);
+      if (!front) {
+        // 後輪座上方的兩個孔（目前用的那一個裝著球頭）
+        var holeOther = /B/.test(raw.ru_hole || "") ? sub(upSeat, mul(kp, 4)) : add(upSeat, mul(kp, 4));
+        sc.put(holeOther, dots([k.iso(add(holeOther, mul(heading, -4)), P)], { size: 0.9, tone: "lo" }), { part: up, bias: 3 });
+      }
       // 六角輪座與輪軸（前 6 mm、後 4 mm，p.21、p.22）
       var hexT = front ? num(par.fHex, BASE.fHex) : num(par.rHex, BASE.rHex);
       var hexF = { o: center, a: axle, u: WF.u, v: WF.v };
@@ -323,43 +384,73 @@
 
       // 上擺臂：前是 2.6×25 的上擺臂（裝在後傾角座上，p.8），後是 M3×28 的上拉桿（p.15）；長度跟著外傾角變
       var upIn = front ? C(125, side * 22, 37) : C(-134, side * 30, 39);
-      var link = S(rod(P, upIn, upBall, 1.6), { tone: "hi" });
-      var midL = lerp(upIn, upBall, 0.5);
-      link += S(G.disc(-3, 3, 2.6, G.frameAlong(midL, unit(sub(upBall, upIn))), P, { steps: 6 }), { tone: "mid" });
-      link += S(ball(P, upIn, 2.8), { tone: "mid" });
-      sc.put(midL, link, { part: arm, bias: 1.5 });
+      // 上擺臂與上拉桿的露出長度（前 f_upper_arm_gap、後 r_upper_link_gap）：露出越多，套筒越短
+      var lk = par.links || {};
+      turnbuckle(upIn, upBall, front ? 2 + num(lk.fUpper, 4) * 0.8 : 2 + num(lk.rUpper, 20) * 0.35, 1.6, arm, 1.5);
 
       // 轉向：轉向節後方的轉向臂接轉向拉桿（露出 15.6 mm，p.7）
       if (front) {
-        var armEnd = sub(sub(M, mul(heading, 16)), mul(kp, 4));
-        armEnd = sub(armEnd, mul(axle, 2));
-        sc.put(lerp(M, armEnd, 0.5), S(G.prismOf(frame(lerp(M, armEnd, 0.5), sub(armEnd, M), kp), k.roundedPlan({ x: -9, y: -3, w: 18, d: 6, r: 2.5 }, 3), -1.8, 1.8, P), { tone: "hi" }), { part: up, bias: 0.5 });
-        var rack = C(112, side * 40, 18);
-        var tie = S(rod(P, rack, armEnd, 1.5), { tone: "hi" }) + S(G.disc(-3, 3, 2.4, G.frameAlong(lerp(rack, armEnd, 0.5), unit(sub(armEnd, rack))), P, { steps: 6 }), { tone: "mid" });
-        tie += S(ball(P, armEnd, 2.6), { tone: "mid" }) + S(ball(P, rack, 2.6), { tone: "mid" });
-        sc.put(lerp(rack, armEnd, 0.5), tie, { part: "steering", bias: 1 });
+        var armTip = sub(sub(sub(M, mul(heading, 16)), mul(kp, 4)), mul(axle, 2));
+        sc.put(lerp(M, armTip, 0.5), S(G.prismOf(frame(lerp(M, armTip, 0.5), sub(armTip, M), kp), k.roundedPlan({ x: -9, y: -3, w: 18, d: 6, r: 2.5 }, 3), -1.8, 1.8, P), { tone: "hi" }), { part: up, bias: 0.5 });
+        // 轉向臂的兩個孔：孔 A 在外端、孔 B 往內 4 mm（估）；轉向臂下方的墊片（fu_steer_spacer）
+        var holeA = armTip, holeB = add(armTip, mul(heading, 4));
+        var useB = /B/.test(raw.fu_knuckle_hole || "");
+        var armEnd = useB ? holeB : holeA, otherHole = useB ? holeA : holeB;
+        sc.put(otherHole, dots([k.iso(sub(otherHole, mul(kp, 1.9)), P)], { size: 0.9, tone: "lo" }), { part: up, bias: 0.8 });
+        var tSteer = rawNum("fu_steer_spacer", 0);
+        washers(sub(armEnd, mul(kp, 1.8 + tSteer)), kp, tSteer, 3.2, up, 0.9);
+        armEnd = sub(armEnd, mul(kp, 1.8 + tSteer + 1.2));
+        // 轉向拉桿的內側球頭：連接架上的墊片（steer_connecter_spacer）把球頭墊高
+        var tConn = rawNum("steer_connecter_spacer", 1);
+        var rackSeat = C(112, side * 40, 18);
+        washers(rackSeat, CA, tConn, 3.2, "steering", 1.1);
+        var rack = add(rackSeat, mul(CA, tConn + 1.5));
+        turnbuckle(rack, armEnd, 2 + num(lk.tie, 15.6) * 0.2, 1.5, "steering", 1);
       }
 
       // 避震：上端在避震塔，下端在下擺臂（前避震在前軸前方，後避震在後軸後方，p.1）
-      var lowMount = lerp(front ? pB : pA, lowBall, 0.74);
+      // 後下擺臂的避震固定孔（外孔、中孔、內孔，估 0.82／0.74／0.66）
+      var holeF = front ? 0.74 : ({ "外孔": 0.82, "中孔": 0.74, "內孔": 0.66 }[raw.r_arm_shock_hole] || 0.74);
+      var lowMount = lerp(front ? pB : pA, lowBall, holeF);
       lowMount = add(add(lowMount, mul(CU, front ? 3 : -3)), [0, 0, 3]);
+      if (!front) [0.82, 0.74, 0.66].forEach(function (hf) {
+        if (Math.abs(hf - holeF) < 0.01) return;
+        var hp = add(add(lerp(pA, lowBall, hf), mul(CU, -3)), [0, 0, 2.5]);
+        sc.put(hp, dots([k.iso(hp, P)], { size: 0.9, tone: "lo" }), { part: arm, bias: 0.5 });
+      });
+      // 避震下球頭的墊片（f_damper_ball_spacer／r_damper_ball_spacer）
+      var tDb = front ? num(par.fDamperBall, 0) : num(par.rDamperBall, 0);
+      washers(lowMount, [0, 0, 1], tDb, 3.2, front ? "front-damper" : "rear-damper", 3.5);
+      lowMount = add(lowMount, [0, 0, tDb]);
       var top = front ? C(143, side * 38, 40) : C(-150, side * 45, 48);
       var d = sub(top, lowMount), Ld = len(d);
       var DF = G.frameAlong(lowMount, unit(d));
-      var shock = front ? par.fd : par.rd;
-      var rate = shock && shock.rate != null ? shock.rate : 5;
-      var turns = Math.max(4.5, 8 - (rate - 5) * 0.55);
-      var body = 30, capR = 8.5;
-      var collar = Math.max(14, Ld - body + 3 + (shock && shock.retainer != null ? -(shock.retainer - (front ? 5 : 4.5)) : 0));
+      var shock = (front ? par.fd : par.rd) || {};
+      var rate = shock.rate != null ? shock.rate : 5;
+      // 彈簧：硬度決定圈數，長度照比例增減圈數，線徑畫成線的粗細，顏色照「彈簧顏色」（對不上的名稱用銀色）
+      var turns = Math.max(4.5, 8 - (rate - 5) * 0.55) * clampN(num(shock.len, front ? 24 : 26) / (front ? 24 : 26), 0.6, 1.5);
+      // 避震軸露出長度（rod_len）決定筒身從哪裡開始；上端可調長度（upper_end）加長頂蓋；下端 3 比 1 長 2 mm
+      var rodExp = clampN(num(shock.rod, 12.5) * 1.2 + (String(shock.lower) === "3" ? 2 : 0), 8, Ld - 16);
+      var capL = 4 + clampN(num(shock.upper, 0), 0, 3) * 1.4, capR = 8.5;
+      var collar = Math.max(14, rodExp + 3 + (shock.retainer != null ? -(shock.retainer - (front ? 5 : 4.5)) : 0));
       var spring = coil(P, DF, 4.2, collar - 1.2, 8.2, turns);
+      var COLORS = { green: "#5fbf6a", "silver green": "#a9cbb0", silver: "#c9ccd1", red: "#e8434f", blue: "#5d8fe8", yellow: "#e3c84a", gold: "#d9b45a", black: "#6b6e73", white: "#f2f2f2", orange: "#ff8a1f", purple: "#a77be0", pink: "#f08ab8" };
+      var sCol = COLORS[String(shock.color || "").trim().toLowerCase()] || COLORS.silver;
+      var sW = (1.1 * clampN(num(shock.wire, 1.5) / 1.5, 0.6, 1.6)).toFixed(2);
       var dsvg = L(spring.back, { tone: "lo" });
-      dsvg += S(G.disc(0, Ld - body, 1.5, DF, P, { steps: 16 }), { tone: "hi" });
-      dsvg += S(G.solidOf([[Ld - body, 6.6], [Ld - 4, 6.6], [Ld - 4, capR], [Ld + 1, capR], [Ld + 2.4, capR - 2]], DF, P), { tone: "hi",
-        inner: L(G.arcOf(DF, Ld - body + 9, 6.6, P) + G.arcOf(DF, Ld - body + 18, 6.6, P), { tone: "faint" }) });
-      dsvg += L(G.ribsOf(DF, Ld - 4, Ld + 1, capR, 16, P, { least: 0.3 }), { tone: "lo" });
+      dsvg += S(G.disc(0, rodExp, 1.5, DF, P, { steps: 16 }), { tone: "hi" });
+      // 筒身的細環：油號越稠環越多（每 5 號一道、最多 8 道，示意）
+      var oilN = clampN(Math.round(num(parseFloat(shock.oil), 10) / 5), 1, 8), rings = "";
+      for (var oi = 1; oi <= oilN; oi++) rings += G.arcOf(DF, rodExp + (Ld - capL - rodExp) * oi / (oilN + 1), 6.6, P);
+      dsvg += S(G.solidOf([[rodExp, 6.6], [Ld - capL, 6.6], [Ld - capL, capR], [Ld + 1, capR], [Ld + 2.4, capR - 2]], DF, P), { tone: "hi",
+        inner: L(rings, { tone: "faint" }) });
+      dsvg += L(G.ribsOf(DF, Ld - capL, Ld + 1, capR, 16, P, { least: 0.3 }), { tone: "lo" });
+      // 頂蓋上的點：活塞的孔數，點的大小照孔徑（示意，實際在筒內）
+      var ph = clampN(Math.round(num(parseFloat(shock.pistonHoles), 3)), 1, 8);
+      dsvg += dots(G.dotsOf(DF, Ld + 2.4, 3.4, ph, P, { all: true }), { size: clampN(num(parseFloat(shock.pistonDia), 1) * 0.9, 0.4, 1.4), tone: "hi" });
       dsvg += S(G.ringBand(collar - 1.2, collar + 0.6, 6.6, 9.4, DF, P), { tone: "mid" });
-      dsvg += S(G.ringBand(2.6, 4.2, 1.5, 9, DF, P), { tone: "mid" });
-      dsvg += L(spring.front, { tone: "hi" });
+      dsvg += S(G.ringBand(2.6, 4.2 + (String(shock.lower) === "3" ? 2 : 0), 1.5, 9, DF, P), { tone: "mid" });
+      dsvg += '<g class="c3-spring" style="color:' + sCol + ';--c3-spring-w:' + sW + 'px">' + L(spring.front, { tone: "hi" }) + "</g>";
       dsvg += S(ball(P, lowMount, 2.7), { tone: "mid" }) + S(ball(P, top, 2.7), { tone: "mid" });
       sc.put(lerp(lowMount, top, 0.5), dsvg, { part: front ? "front-damper" : "rear-damper", bias: 4 });
 
@@ -450,18 +541,25 @@
       sc.put(lerp(a, b, 0.5), S(G.prismOf(frame(lerp(a, b, 0.5), sub(b, a), CA), k.roundedPlan({ x: -len(sub(b, a)) / 2 - 3, y: -3.5, w: len(sub(b, a)) + 6, d: 7, r: 3.4 }, 4), -1.6, 1.6, P), { tone: "mid" }), { part: "steering", bias: 0.5 });
     });
     putBox([98.5, 0, 14], [5, 20, 1.6], "steering", "mid", { r: 2 });
-    var armB = C(79, 12, 15), armBp = C(100, 18, 15);
-    sc.put(lerp(armB, armBp, 0.5), S(G.prismOf(frame(lerp(armB, armBp, 0.5), sub(armBp, armB), CA), k.roundedPlan({ x: -len(sub(armBp, armB)) / 2 - 3, y: -3, w: len(sub(armBp, armB)) + 6, d: 6, r: 3 }, 4), -1.4, 1.4, P), { tone: "mid" }), { part: "steering" });
+    var armBend = C(79, 12, 15), armBp = C(100, 18, 15);
+    sc.put(lerp(armBend, armBp, 0.5), S(G.prismOf(frame(lerp(armBend, armBp, 0.5), sub(armBp, armBend), CA), k.roundedPlan({ x: -len(sub(armBp, armBend)) / 2 - 3, y: -3, w: len(sub(armBp, armBend)) + 6, d: 6, r: 3 }, 4), -1.4, 1.4, P), { tone: "mid" }), { part: "steering" });
+    // 搖臂 B 的孔 1～4（由轉軸往外），伺服拉桿的球頭裝在選的那一孔，其他孔畫成小點
+    var holeN = clampN(num(par.armB, 3), 1, 4);
+    var bHoles = [0.4, 0.6, 0.8, 1].map(function (t) { return lerp(armBp, armBend, t); });
+    var armB = bHoles[holeN - 1];
+    sc.put(armBend, dots(bHoles.filter(function (q, i) { return i !== holeN - 1; }).map(function (q) { return k.iso(add(q, mul(CA, 1.5)), P); }), { size: 0.8, tone: "lo" }), { part: "steering", bias: 0.6 });
 
     /* ---------------- 中段：伺服機、上層板、電子設備 ---------------- */
     // 伺服機側躺，出力軸沿 Y（X −14～+31、Z 23～41，p.19），擺臂朝下，伺服拉桿往前接搖臂 B
     putBox([8.5, 0, 32], [22.5, 9, 10], "servo", "mid", { u: CU, v: CA, r: 2 });
     [[-17, 1], [34, 1]].forEach(function (q) { putBox([q[0], 0, 34], [3, 9, 1.2], "servo", "lo", { u: CU, v: CA, r: 0.8 }); });
-    var shaft = C(11, 10, 31), hornEnd = C(13, 12, 13);
+    // 伺服擺臂的球頭孔：外孔 21.5 mm、內孔 17.5 mm（從出力軸算）；緩衝座 25T 比 23T 粗一點
+    var shaft = C(11, 10, 31), hornEnd = lerp(C(11, 10, 31), C(13, 12, 13), num(par.hornHole, 21.5) / 21.5);
+    var saverR = /25/.test(raw.servo_saver_mount || "") ? 4.8 : 4.2;
     sc.put(lerp(shaft, hornEnd, 0.5), S(G.prismOf(frame(lerp(shaft, hornEnd, 0.5), sub(hornEnd, shaft), CU), k.roundedPlan({ x: -12, y: -3.4, w: 24, d: 6.8, r: 3.3 }, 4), -1.4, 1.4, P), { tone: "hi" }) +
-      S(G.disc(-1.4, 1.6, 4.2, G.frameAlong(shaft, CV), P), { tone: "hi" }), { part: "servo", bias: 2 });
-    var sl = S(rod(P, hornEnd, armB, 1.4), { tone: "hi" }) + S(ball(P, hornEnd, 2.4), { tone: "mid" }) + S(ball(P, armB, 2.4), { tone: "mid" });
-    sc.put(lerp(hornEnd, armB, 0.5), sl, { part: "steering", bias: 2 });
+      S(G.disc(-1.4, 1.6, saverR, G.frameAlong(shaft, CV), P), { tone: "hi" }), { part: "servo", bias: 2 });
+    // 伺服拉桿（露出長度 servo_link_len；說明書沒有給，沒填時畫成 4 mm）
+    turnbuckle(hornEnd, armB, 2 + num(par.links && par.links.servo, 4) * 0.4, 1.4, "steering", 2);
     // 上層板 R／L：兩條直立、有階梯的碳纖板（Y±11.5，p.19、p.20、p.1）
     [1, -1].forEach(function (side) {
       var y = side * 11.5;
@@ -493,9 +591,20 @@
     /* ---------------- 後段：齒輪箱、馬達、ESC ---------------- */
     // 齒輪箱外殼（X −140～−100、Y±30、Z 0～60，估）與差速器軸承座
     putBox([-120, 0, PT + 28.5], [20, 30, 28.5], "diff", "mid", { u: CU, v: CV, r: 7, keyZ: -10 });
+    // 差速器側蓋：齒輪差速是平的蓋，LSD 有放射紋，滾珠差速有一圈鋼珠；差速油越稠，蓋上的同心圈越多（示意）
+    var dType = String(raw.diff_type || "Gear diff.");
+    var dOil = rawNum("diff_oil", 3000), oilC = clampN(Math.round(Math.log(Math.max(500, dOil) / 500) / Math.log(2)), 1, 6);
     [1, -1].forEach(function (side) {
-      var c = C(-128.5, side * 30, 25);
-      sc.put(add(c, mul(CV, side * 1)), S(G.disc(0, 2.2, 9, { o: c, a: mul(CV, side), u: CU, v: CA }, P), { tone: "hi" }), { part: "diff", bias: 1 });
+      var c = C(-128.5, side * 30, 25), F = { o: c, a: mul(CV, side), u: CU, v: CA };
+      var cap = S(G.disc(0, 2.2, 9, F, P), { tone: "hi" });
+      if (side > 0) {
+        var circ = "";
+        for (var ci = 0; ci < oilC; ci++) circ += G.circleOf(F, 2.2, 2.5 + ci * 1, P);
+        cap += L(circ, { tone: "lo" });
+        if (/LSD/.test(dType)) cap += L(G.spokesOf(F, 2.2, 6.5, 8.6, 12, P), { tone: "lo" });
+        if (/Ball/.test(dType)) cap += dots(G.dotsOf(F, 2.2, 7.4, 10, P, { all: true }), { size: 0.9, tone: "hi" });
+      }
+      sc.put(add(c, mul(CV, side * 1)), cap, { part: "diff", bias: 1 });
     });
     // 後避震塔 L／R（X≈−150）與往前接到連接板的長拉桿（p.16）
     [1, -1].forEach(function (side) {
@@ -521,16 +630,23 @@
     sc.put(C(mm[0], -6, mm[1]), motor, { part: "motor", bias: -4 });
     // 馬達齒、大直齒 80T（外徑 43.4，中心 X −101、Z 46.5，Y≈+33，p.11）
     var pin = { o: C(mm[0], 27, mm[1]), a: CV, u: CU, v: CA };
-    sc.put(C(mm[0], 31, mm[1]), S(G.disc(0, 7, 1.6, pin, P), { tone: "hi" }) + S(G.disc(3, 7, 5, pin, P, { steps: 20 }), { tone: "hi" }), { part: "motor", bias: 8 });
+    // 馬達齒與大直齒的大小照齒數（22T 外徑約 10、80T 約 43.4，同一個模數）
+    var pinR = 0.227 * num(par.pinion, 22), spurR = 0.271 * num(par.spur, 80);
+    sc.put(C(mm[0], 31, mm[1]), S(G.disc(0, 7, 1.6, pin, P), { tone: "hi" }) + S(G.disc(3, 7, pinR, pin, P, { steps: 20 }), { tone: "hi" }), { part: "motor", bias: 8 });
     var spF = { o: C(-101, 30, 46.5), a: CV, u: CU, v: CA };
-    var spur = S(G.disc(0, 2.4, 21.7, spF, P), { tone: "hi", inner: L(G.circleOf(spF, 2.4, 19.6, P) + G.circleOf(spF, 2.4, 8, P), { tone: "lo" }) });
-    spur += L(G.spokesOf(spF, 2.4, 19.6, 21.6, 80, P), { tone: "faint" });
+    var spur = S(G.disc(0, 2.4, spurR, spF, P), { tone: "hi", inner: L(G.circleOf(spF, 2.4, spurR - 2.1, P) + G.circleOf(spF, 2.4, 8, P), { tone: "lo" }) });
+    spur += L(G.spokesOf(spF, 2.4, spurR - 2.1, spurR - 0.1, Math.round(num(par.spur, 80)), P), { tone: "faint" });
     spur += S(G.disc(2.4, 5.4, 6, spF, P, { steps: 6 }), { tone: "mid" });
     [0, 1, 2, 3, 4].forEach(function (i) {
       var a = i / 5 * 2 * Math.PI + 0.3;
       spur += L(G.circleOf({ o: add(spF.o, add(mul(CU, 13.5 * Math.cos(a)), mul(CA, 13.5 * Math.sin(a)))), a: CV, u: CU, v: CA }, 2.4, 3.6, P), { tone: "lo" });
     });
     sc.put(C(-101, 33, 46.5), spur, { part: "drive", bias: 10 });
+    // 齒輪箱模式：4 齒輪多一顆惰輪（在大直齒與差速器之間，齒輪箱側面看得到它的軸蓋，位置是估計）
+    if (!/3/.test(String(par.gearMode || ""))) {
+      var idF = { o: C(-118, 31, 30), a: CV, u: CU, v: CA };
+      sc.put(C(-118, 32, 30), S(G.disc(0, 2, 7.5, idF, P), { tone: "mid", inner: L(G.circleOf(idF, 2, 3, P), { tone: "lo" }) }), { part: "drive", bias: 9 });
+    }
     // ESC：裝在後齒箱固定座上時往後下斜 28°（p.12、p.27）；裝在底板時位置說明書沒畫（估）
     var escUp = par.escHigh !== false;
     var eu = escUp ? rotAxis(CU, CV, 28 * D2R) : CU;
@@ -588,6 +704,7 @@
     d.caster = isFinite(c) ? c : null;
     d.fHex = parseFloat(values.f_hex);
     d.rHex = parseFloat(values.r_hex);
+    d.raw = values;   // 沒有經過 derive() 的欄位（墊片、孔位、擺臂座、差速器型式）build() 直接讀
     return d;
   }
 
@@ -697,14 +814,25 @@
     front: { x: 84, y: -138, w: 92, d: 276, z0: 0, z1: 78 },
     rear: { x: -176, y: -124, w: 92, d: 248, z0: 0, z1: 78 },
     mid: { x: -165, y: -62, w: 250, d: 124, z0: 0, z1: 82 },
-    all: { x: -176, y: -126, w: 352, d: 252, z0: 0, z1: 90 }
+    all: { x: -176, y: -126, w: 352, d: 252, z0: 0, z1: 90 },
+    // 小零件（墊片、孔位、拉桿的牙）只有 1～3 mm，調它們時鏡頭拉近到那個部位（近側是車子左側 +y）
+    fl: { x: 96, y: 34, w: 60, d: 92, z0: 0, z1: 62 },
+    fr: { x: 96, y: -126, w: 60, d: 92, z0: 0, z1: 62 },     // 右前：近側（左）前輪有外傾角規擋住輪座，輪座的細節從右側看
+    rr: { x: -158, y: -122, w: 60, d: 92, z0: 0, z1: 62 },
+    steer: { x: 66, y: -14, w: 64, d: 72, z0: 0, z1: 44 },
+    fmount: { x: 92, y: -32, w: 56, d: 64, z0: 0, z1: 20 },
+    rmount: { x: -156, y: -32, w: 56, d: 64, z0: 0, z1: 22 },
+    diff: { x: -150, y: 10, w: 50, d: 40, z0: 0, z1: 60 },
+    gear: { x: -132, y: 16, w: 70, d: 30, z0: 10, z1: 82 },
+    fshock: { x: 110, y: 18, w: 46, d: 56, z0: 0, z1: 54 },
+    rshock: { x: -170, y: 18, w: 46, d: 64, z0: 0, z1: 62 }
   };
   // 方位角：0 從車頭看、90 從車子左側看、180 從車尾看、270 從右側看
   var CARD_VIEW = {
-    steering: ["front", 30, 46], wheels: ["all", 40, 30], front_upright: ["front", 28, 22], front_damper: ["front", 36, 24],
-    front_sus: ["front", 28, 22], front_mount: ["front", 34, 40], links: ["all", 40, 50],
+    steering: ["steer", 300, 55, [60, 170, 28]], wheels: ["all", 40, 30], front_upright: ["front", 28, 22], front_damper: ["front", 36, 24],
+    front_sus: ["front", 28, 22], front_mount: ["fmount", 20, 62, [70, 190, 22]], links: ["all", 40, 50],
     power: ["mid", 60, 38], drivetrain: ["rear", 120, 34], rear_diff: ["rear", 150, 40],
-    rear_damper: ["rear", 150, 24], rear_upright: ["rear", 152, 22], rear_sus: ["rear", 152, 22], rear_mount: ["rear", 146, 40],
+    rear_damper: ["rear", 150, 24], rear_upright: ["rear", 152, 22], rear_sus: ["rear", 152, 22], rear_mount: ["rmount", 160, 62, [-190, -70, 22]],
     info: ["all", 40, 30], upgrades: ["all", 40, 30]
   };
   // 有些欄位換一個角度最看得清楚：外傾角從正前（後）方、前束從上方、後傾角與車高從側面
@@ -714,7 +842,12 @@
     [/^caster$/, "front", 90, 6], [/^f_ride_height$/, "all", 90, 6], [/^r_ride_height$/, "all", 90, 6],
     [/^(f|r)_arm_shim_/, "all", 90, 40],
     [/^(f_hub_spacer|f_hex|f_offset)$/, "front", 0, 10], [/^(r_hex|r_offset|ru_spacer)$/, "rear", 180, 10],
-    [/^(motor_mode|spur|pinion|gear_mode)$/, "rear", 110, 40], [/^(battery_type|esc_pos)$/, "mid", 70, 30]
+    [/^motor_mode$/, "rear", 110, 40], [/^(battery_type|esc_pos)$/, "mid", 70, 30],
+    [/^(steer_armB_hole|servo_horn_hole|servo_link_len|servo_saver_mount|steer_connecter_spacer)$/, "steer", 300, 55, [60, 170, 28]], [/^tie_rod_len$/, "fr", 330, 50],
+    [/^fu_/, "fr", 320, 32], [/^ru_/, "rr", 220, 32], [/^f_(upper_arm_gap|lower_arm_len)$/, "fr", 320, 36], [/^f_damper_ball_spacer$/, "fshock", 40, 26],
+    [/^r_(upper_link_gap|lower_arm_len)$/, "rr", 220, 36], [/^r_(damper_ball_spacer|arm_shock_hole)$/, "rshock", 140, 30],
+    [/^fsm_/, "fmount", 20, 62, [70, 190, 22]], [/^rsm_/, "rmount", 160, 62, [-190, -70, 22]], [/^diff_/, "diff", 130, 62], [/^(spur|pinion|gear_mode)$/, "gear", 80, 22],
+    [/^fd_/, "fshock", 40, 20], [/^rd_/, "rshock", 140, 22]
   ];
 
   function closeup(p, card, api) {
@@ -724,7 +857,7 @@
     svg.setAttribute("viewBox", "0 0 " + W + " " + H);
     svg.setAttribute("role", "img");
     var cv = CARD_VIEW[card.id] || ["all", 40, 30];
-    var cam = { focus: cv[0], az: cv[1], el: cv[2] }, home = { focus: cv[0], az: cv[1], el: cv[2] };
+    var cam = { focus: cv[0], az: cv[1], el: cv[2], cut: cv[3] || null }, home = { focus: cv[0], az: cv[1], el: cv[2], cut: cv[3] || null };
     var itemId = null;
     var hotParts = Object.keys(PART_CARD).filter(function (part) { return PART_CARD[part] === card.id; });
     if (card.id === "front_mount") hotParts = ["front-mount"];
@@ -746,7 +879,7 @@
         el("span", { class: "c3-close-hint", text: "左右滑動可以轉" }),
         btn("▲", "從高一點看", function () { cam.el = Math.min(85, cam.el + 15); sync(); }),
         btn("▼", "從低一點看", function () { cam.el = Math.max(4, cam.el - 15); sync(); }),
-        btn("重設", "回到這一項預設的角度", function () { cam.focus = home.focus; cam.az = home.az; cam.el = home.el; sync(); })
+        btn("重設", "回到這一項預設的角度", function () { cam.focus = home.focus; cam.az = home.az; cam.el = home.el; cam.cut = home.cut || null; sync(); })
       ])
     ]);
 
@@ -755,7 +888,7 @@
       queued = 0;
       var P = k.fitProjection(k.boxCorners(FOCUS[cam.focus], FOCUS[cam.focus].z0, FOCUS[cam.focus].z1), W, H, { pad: 6, azimuth: cam.az, elevation: cam.el });
       var hot = hover ? [hover] : hotParts;
-      svg.innerHTML = build(paramsOf(p, api.values()), { P: P, changed: changedParts(p, api), hot: hot }).svg;
+      svg.innerHTML = build(paramsOf(p, api.values()), { P: P, changed: changedParts(p, api), hot: hot, cut: cam.focus === "all" ? null : cam.cut }).svg;
       zoomBtn.textContent = cam.focus === "all" ? "局部" : "全車";
       say();
     }
@@ -778,7 +911,8 @@
       itemId = id;
       var fv = null;
       FIELD_VIEW.forEach(function (f) { if (!fv && id && f[0].test(id)) fv = f; });
-      if (fv) { cam.focus = fv[1]; cam.az = fv[2]; cam.el = fv[3]; home = { focus: fv[1], az: fv[2], el: fv[3] }; }
+      if (fv) { cam.focus = fv[1]; cam.az = fv[2]; cam.el = fv[3]; cam.cut = fv[4] || null; home = { focus: fv[1], az: fv[2], el: fv[3], cut: cam.cut }; }
+      else cam.cut = null;
       draw();
     };
 
