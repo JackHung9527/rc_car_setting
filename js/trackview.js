@@ -1,12 +1,14 @@
 /*
- * 賽道模擬的畫面：兩組設定的車（左格藍、右格橘）在同一條室內甩尾場上同時跑。
+ * 彎道模擬的畫面：兩組設定的車（左格藍、右格橘）在同一段彎道上同時跑：直線一小段進彎，分入彎、彎中、出彎比較。
+ * 彎道有髮夾彎、直角彎、高速掃彎、S 彎（RCSim.SCENES），上方一排按鈕切換；路面中線依入彎／彎中／出彎上色。
  * 物理模型在 js/tracksim.js（RCSim）；這裡只負責畫：等角視角跟著兩台車移動，角落一張全場小地圖，
  * 下方是即時數據與一圈的結果對照。
  *
  * 世界單位是公分（cm）：x、y 在地面上、z 往上。賽道與路肩只畫一次，鏡頭移動用 SVG 的 transform
  * （等角投影是線性的，平移與縮放不必重畫）；每一格只重畫兩台車與胎痕。
  *
- * 下方另有「懸吊即時」：從車尾往前看前軸與後軸，兩台車的懸吊照每一格的壓縮量動（行程放大 SUS_AMP 倍），
+ * 下方另有「懸吊即時」：從車尾往前看前軸與後軸，兩台車的懸吊照每一格的壓縮量動（車高與行程都放大 SUS_AMP 倍，
+ *   所以底盤在圖上碰到地面時就是實際碰地），
  * 底下是兩台車前後軸側傾的時間曲線，看得出彈簧硬度（幅度）與避震油、活塞（跟上的快慢）的差別。
  * 最下面是 A／B 兩組存檔的按鈕（目前設定存成 A／B、套用 A／B）。
  *
@@ -27,7 +29,7 @@
   var S = function (paths, o) { return k.solidSvg(paths, o); };
   var L = function (d, o) { return k.lineSvg(d, o); };
 
-  var SUS_AMP = 12;             // 懸吊即時圖的行程放大倍數（實際行程不到 1 mm）
+  var SUS_AMP = 3;              // 懸吊即時圖的車高與行程放大倍數（實際行程約 1～3 mm）
   var LAST = {};                // 上一次模擬用的設定與圈速（整頁重畫後還在），設定改了就標出圈速的變化
 
   function clamp(x, a, b) { return Math.max(a, Math.min(b, x)); }
@@ -62,11 +64,27 @@
       });
     }
     var outer = edge(1, half), inner = edge(-1, half);
-    out += '<path class="tv-road" d="M' + outer.map(fmt).join("L") + "Z M" + inner.slice().reverse().map(fmt).join("L") + 'Z" fill-rule="evenodd"/>';
-    out += L("M" + outer.map(fmt).join("L") + "Z" + "M" + inner.map(fmt).join("L") + "Z", { tone: "mid" });
-    // 起終點線
-    var p0 = T.pts[0];
-    out += L(k.segment([(p0.x - Math.sin(p0.h) * half) * CM, (p0.y + Math.cos(p0.h) * half) * CM, 0.3], [(p0.x + Math.sin(p0.h) * half) * CM, (p0.y - Math.cos(p0.h) * half) * CM, 0.3], P), { tone: "hi" });
+    if (T.closed) {
+      out += '<path class="tv-road" d="M' + outer.map(fmt).join("L") + "Z M" + inner.slice().reverse().map(fmt).join("L") + 'Z" fill-rule="evenodd"/>';
+      out += L("M" + outer.map(fmt).join("L") + "Z" + "M" + inner.map(fmt).join("L") + "Z", { tone: "mid" });
+    } else {
+      out += '<path class="tv-road" d="M' + outer.map(fmt).join("L") + "L" + inner.slice().reverse().map(fmt).join("L") + 'Z"/>';
+      out += L("M" + outer.map(fmt).join("L") + "M" + inner.map(fmt).join("L"), { tone: "mid" });
+    }
+    // 起點線（與終點線）
+    function across(p, tone) {
+      return L(k.segment([(p.x - Math.sin(p.h) * half) * CM, (p.y + Math.cos(p.h) * half) * CM, 0.3], [(p.x + Math.sin(p.h) * half) * CM, (p.y - Math.cos(p.h) * half) * CM, 0.3], P), { tone: tone });
+    }
+    out += across(T.pts[0], "hi");
+    if (!T.closed) out += across(T.pts[T.pts.length - 1], "hi");
+    // 路面中線依入彎、彎中、出彎上色，每一段的起點畫一條橫過路面的細線
+    (T.phases || []).forEach(function (ph) {
+      var seg = T.pts.filter(function (q) { return q.s >= ph.s0 && q.s <= ph.s1; });
+      if (seg.length < 2) return;
+      out += '<path class="tv-phase tv-ph-' + ph.kind + '" d="M' + seg.filter(function (q, i) { return i % 2 === 0 || i === seg.length - 1; }).map(function (q) { return fmt(k.iso([q.x * CM, q.y * CM, 0.4], P)); }).join("L") + '"/>';
+      var a = seg[0];
+      out += '<path class="tv-phase-tick tv-ph-' + ph.kind + '" d="' + k.segment([(a.x - Math.sin(a.h) * half) * CM, (a.y + Math.cos(a.h) * half) * CM, 0.4], [(a.x + Math.sin(a.h) * half) * CM, (a.y - Math.cos(a.h) * half) * CM, 0.4], P) + '"/>';
+    });
     return { svg: out, B: B };
   }
 
@@ -156,10 +174,11 @@
     var tw = (front ? par.trackF : par.trackR) * 1000 / 2, w = front ? 26.5 : 29.5;
     var ride = front ? par.hf : par.hr, rate = front ? par.rateF : par.rateR;
     var zm = (zL + zR) / 2, zd = (zR - zL) / 2;
-    function B(x, y) { return [x, y - SUS_AMP * (zm + zd * x / tw)]; }      // 車身上的點（壓縮為正，往下）
+    var lift = ride * (SUS_AMP - 1);                                          // 車高也放大，車身整個抬高
+    function B(x, y) { return [x, y + lift - SUS_AMP * (zm + zd * x / tw)]; }      // 車身上的點（壓縮為正，往下）
     var out = "";
-    out += '<path class="tv-sus-ref" d="M' + pt([-60, ride + 2.5]) + "L" + pt([60, ride + 2.5]) + '"/>';
-    var shell = [[-99, 30], [-99, 62], [-92, 72], [-78, 75], [-56, 79], [-44, 104], [-20, 113], [20, 113], [44, 104], [56, 79], [78, 75], [92, 72], [99, 62], [99, 30]];
+    out += '<path class="tv-sus-ref" d="M' + pt([-60, ride * SUS_AMP + 2.5]) + "L" + pt([60, ride * SUS_AMP + 2.5]) + '"/>';
+    var shell = [[-99, 30], [-99, 62], [-92, 72], [-78, 75], [-56, 79], [-44, 94], [-20, 100], [20, 100], [44, 94], [56, 79], [78, 75], [92, 72], [99, 62], [99, 30]];
     out += '<path class="tv-sus-shell ' + cls + '" d="M' + shell.map(function (q) { return pt(B(q[0], q[1])); }).join("L") + '"/>';
     out += '<path class="tv-sus-plate' + (hit ? " tv-sus-hit" : "") + '" d="' + poly([B(-54, ride), B(54, ride), B(54, ride + 2.5), B(-54, ride + 2.5)]) + '"/>';
     out += '<path class="tv-sus-block" d="' + poly([B(-22, ride + 2.5), B(22, ride + 2.5), B(22, ride + 40), B(-22, ride + 40)]) + '"/>';
@@ -168,7 +187,7 @@
     out += '<path class="tv-sus-block" d="' + poly([B(-tx - 4, 60), B(tx + 4, 60), B(tx + 4, 64), B(-tx - 4, 64)]) + '"/>';
     [-1, 1].forEach(function (sd) {
       var outer = [sd * (tw - w / 2 - 3), 16], inner = B(sd * 30, ride + 4);
-      var upO = [sd * (tw - w / 2 - 4), 46], upI = B(sd * 30, 42);
+      var upO = [sd * (tw - w / 2 - 4), 46], upI = B(sd * 30, ride + 33);
       out += '<path class="tv-sus-arm" d="M' + pt(inner) + "L" + pt(outer) + "M" + pt(upI) + "L" + pt(upO) + '"/>';
       // 避震：下端在下擺臂外側 75% 的位置，上端在避震塔
       var bot = [inner[0] + (outer[0] - inner[0]) * 0.75, inner[1] + (outer[1] - inner[1]) * 0.75];
@@ -217,15 +236,24 @@
   }
 
   function mount(p, api) {
-    var T = SIM.track();
     var reduce = root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // 投影：整個場地放進畫面，鏡頭再用 transform 放大跟車
-    var xs = T.pts.map(function (q) { return q.x * CM; }), ys = T.pts.map(function (q) { return q.y * CM; });
-    var box = { x: Math.min.apply(null, xs) - 220, y: Math.min.apply(null, ys) - 220 };
-    box.w = Math.max.apply(null, xs) + 220 - box.x;
-    box.d = Math.max.apply(null, ys) + 220 - box.y;
-    var P = k.fitProjection(k.boxCorners(box, -12, 0), VW, VH, { pad: 4, azimuth: 52, elevation: 38 });
-    var site = venue(P, T), cb = curbs(P, T);
+    var scene = SIM.SCENES[loadPref().trackScene] ? loadPref().trackScene : SIM.SCENE_ORDER[0];
+    var T, P, site, cb;
+    // 換彎道：投影（整個場地放進畫面，鏡頭再用 transform 放大跟車）、場地、路肩、小地圖都重做
+    function setScene(name) {
+      scene = name;
+      T = SIM.track(name);
+      var xs = T.pts.map(function (q) { return q.x * CM; }), ys = T.pts.map(function (q) { return q.y * CM; });
+      var box = { x: Math.min.apply(null, xs) - 220, y: Math.min.apply(null, ys) - 220 };
+      box.w = Math.max.apply(null, xs) + 220 - box.x;
+      box.d = Math.max.apply(null, ys) + 220 - box.y;
+      P = k.fitProjection(k.boxCorners(box, -12, 0), VW, VH, { pad: 4, azimuth: 52, elevation: 38 });
+      site = venue(P, T);
+      cb = curbs(P, T);
+      if (miniRoad) drawMini();
+    }
+    var miniRoad = null;
+    setScene(scene);
 
     var pref = loadPref();
     var state = { left: pref.left || (api.setup("A") ? "A" : "factory"), right: pref.right || (api.setup("B") ? "B" : "current") };
@@ -256,12 +284,19 @@
     // 小地圖（俯視）
     var MW = 150, MH = 92;
     var mini = svgEl("svg", { class: "tv-mini", viewBox: "0 0 " + MW + " " + MH, "aria-hidden": "true" });
-    var mx0 = Math.min.apply(null, T.pts.map(function (q) { return q.x; })), mx1 = Math.max.apply(null, T.pts.map(function (q) { return q.x; }));
-    var my0 = Math.min.apply(null, T.pts.map(function (q) { return q.y; })), my1 = Math.max.apply(null, T.pts.map(function (q) { return q.y; }));
-    var ms = Math.min((MW - 16) / (mx1 - mx0), (MH - 16) / (my1 - my0));
+    var mx0, mx1, my0, my1, ms;
     function MX(x) { return 8 + (x - mx0) * ms + ((MW - 16) - (mx1 - mx0) * ms) / 2; }
     function MY(y) { return MH - 8 - (y - my0) * ms - ((MH - 16) - (my1 - my0) * ms) / 2; }
-    mini.appendChild(svgEl("path", { class: "tv-mini-road", "stroke-width": (T.width * ms).toFixed(1), d: "M" + T.pts.filter(function (q, i) { return i % 4 === 0; }).map(function (q) { return MX(q.x).toFixed(1) + " " + MY(q.y).toFixed(1); }).join("L") + "Z" }));
+    miniRoad = svgEl("path", { class: "tv-mini-road" });
+    mini.appendChild(miniRoad);
+    function drawMini() {
+      mx0 = Math.min.apply(null, T.pts.map(function (q) { return q.x; })); mx1 = Math.max.apply(null, T.pts.map(function (q) { return q.x; }));
+      my0 = Math.min.apply(null, T.pts.map(function (q) { return q.y; })); my1 = Math.max.apply(null, T.pts.map(function (q) { return q.y; }));
+      ms = Math.min((MW - 16) / Math.max(1, mx1 - mx0), (MH - 16) / Math.max(1, my1 - my0));
+      miniRoad.setAttribute("stroke-width", (T.width * ms).toFixed(1));
+      miniRoad.setAttribute("d", "M" + T.pts.filter(function (q, i) { return i % 4 === 0; }).map(function (q) { return MX(q.x).toFixed(1) + " " + MY(q.y).toFixed(1); }).join("L") + (T.closed ? "Z" : ""));
+    }
+    drawMini();
     var mdots = [svgEl("circle", { class: "tv-mini-dot tv-c0", r: 3.2 }), svgEl("circle", { class: "tv-mini-dot tv-c1", r: 3.2 })];
     mdots.forEach(function (d) { mini.appendChild(d); });
 
@@ -274,8 +309,8 @@
           onclick: function () { if (mode === m[0]) return; mode = m[0]; savePref({ trackMode: mode }); buildStages(); frame(clock); } }));
       });
       views = mode === "split"
-        ? [makeView([0], "室內甩尾場的等角圖，藍色車（左邊選的設定）"), makeView([1], "室內甩尾場的等角圖，橘色車（右邊選的設定）")]
-        : [makeView([0, 1], "室內甩尾場的等角圖，兩台車照兩組設定同時跑一圈，藍色是左邊選的設定、橘色是右邊選的設定")];
+        ? [makeView([0], T.scene.name + "的等角圖，藍色車（左邊選的設定）"), makeView([1], T.scene.name + "的等角圖，橘色車（右邊選的設定）")]
+        : [makeView([0, 1], T.scene.name + "的等角圖，兩台車照兩組設定同時過彎，藍色是左邊選的設定、橘色是右邊選的設定")];
       views.forEach(function (v, i) {
         var kids = [v.svg];
         if (mode === "split") kids.push(el("span", { class: "tv-tag tv-c" + i, text: i ? "橘" : "藍" }));
@@ -286,6 +321,24 @@
     }
 
     var pickers = el("div", { class: "cp-heads" });
+    var sceneBox = el("div", { class: "seg tv-scenes", role: "group", "aria-label": "彎道" });
+    var sceneNote = el("p", { class: "tv-scene-note" });
+    function buildScenes() {
+      sceneBox.textContent = "";
+      SIM.SCENE_ORDER.forEach(function (name) {
+        sceneBox.appendChild(el("button", { type: "button", class: "seg-btn" + (scene === name ? " is-on" : ""), "aria-pressed": scene === name ? "true" : "false", text: SIM.SCENES[name].name,
+          onclick: function () {
+            if (scene === name) return;
+            savePref({ trackScene: name });
+            setScene(name);
+            buildScenes();
+            buildStages();
+            refresh();
+          } }));
+      });
+      sceneNote.textContent = T.scene.note + "，以 " + (T.scene.v * 3.6).toFixed(1) + " km/h 進彎。路面中線藍是入彎、金是彎中、綠是出彎";
+    }
+    buildScenes();
     var clockText = el("span", { class: "tv-clock" });
     var playBtn = el("button", { type: "button", class: "btn btn-small cp-play", text: "暫停" });
     var speedBtn = el("button", { type: "button", class: "btn btn-small", text: "慢動作" });
@@ -299,7 +352,7 @@
     // 懸吊即時：兩欄（前軸、後軸），每欄兩台車各一格，底下是那個軸的側傾曲線（最近 WIN 秒）
     var WIN = 4, CW = 200, CH = 64;
     var sus = { box: el("div", { class: "tv-sus" }), cols: [] };
-    sus.box.appendChild(el("p", { class: "cp-chart-title", text: "懸吊即時（從車尾往前看，懸吊行程畫成 " + SUS_AMP + " 倍；虛線是靜止時底盤的位置）" }));
+    sus.box.appendChild(el("p", { class: "cp-chart-title", text: "懸吊即時（從車尾往前看，車高與懸吊行程畫成 " + SUS_AMP + " 倍，底盤碰到地面就是實際碰地；虛線是靜止時底盤的位置）" }));
     var susGrid = el("div", { class: "tv-sus-grid" });
     sus.box.appendChild(susGrid);
     [true, false].forEach(function (front) {
@@ -361,10 +414,11 @@
       return sel;
     }
 
-    var ROWS = [["速度", function (f) { return (f.v * 3.6).toFixed(1) + " km/h"; }],
+    var ROWS = [["區段", function (f) { var ph = SIM.phaseAt(T, f.s); return ph ? ph.label : f.s < 1 ? "直線" : "出彎後直線"; }],
+      ["速度", function (f) { return (f.v * 3.6).toFixed(1) + " km/h"; }],
       ["甩尾角", function (f) { return Math.abs(f.beta / D2R).toFixed(0) + "°"; }],
       ["轉向角", function (f) { return (f.steer / D2R).toFixed(0) + "°"; }],
-      ["油門", function (f) { return (f.thr * 100).toFixed(0) + "%"; }],
+      ["油門", function (f) { return f.thr < 0 ? "煞車 " + (-f.thr * 100).toFixed(0) + "%" : (f.thr * 100).toFixed(0) + "%"; }],
       ["側傾", function (f) { return Math.abs(f.roll / D2R).toFixed(2) + "°"; }],
       ["點頭", function (f) { return (-f.pitch / D2R).toFixed(2) + "°"; }],
       ["偏離中心線", function (f) { return (Math.abs(f.off) * 100).toFixed(0) + " cm" + (Math.abs(f.off) > T.width / 2 ? " 出界" : ""); }]];
@@ -375,7 +429,7 @@
       ["left", "right"].forEach(function (key, i) { pickers.appendChild(el("div", { class: "cp-colhead cp-col" + i }, [picker(key)])); });
       runs = [state.left, state.right].map(function (w) {
         var par = SIM.params(valuesOf(w));
-        var r = SIM.run(par);
+        var r = SIM.run(par, { track: scene });
         return { par: par, r: r, marks: [],
           rollF: r.frames.map(function (f) { return (f.z[1] - f.z[0]) / (par.trackF * 1000) / D2R; }),
           rollR: r.frames.map(function (f) { return (f.z[3] - f.z[2]) / (par.trackR * 1000) / D2R; }) };
@@ -398,7 +452,7 @@
       });
       // 一圈的結果
       function deg(x) { return (x / D2R).toFixed(0) + "°"; }
-      var srows = [["圈速", function (r) { return r.lap ? r.lap.toFixed(2) + " s" : "沒跑完"; }],
+      var srows = [["通過時間", function (r) { return r.lap ? r.lap.toFixed(2) + " s" : "沒通過"; }],
         ["極速", function (r) { return (r.stats.vmax * 3.6).toFixed(1) + " km/h"; }],
         ["彎中平均甩尾角", function (r) { return deg(r.stats.betaAvg); }],
         ["最大甩尾角", function (r) { return deg(r.stats.betaMax); }],
@@ -407,12 +461,21 @@
         ["懸吊最大壓縮", function (r) { return r.stats.zMax.toFixed(2) + " mm" + (r.stats.ground ? "（碰地）" : ""); }],
         ["重心離前軸／高度", function (r, par) { return (par.a * 1000).toFixed(0) + "／" + (par.h * 1000).toFixed(0) + " mm"; }]];
       summary.textContent = "";
-      summary.appendChild(el("span", { class: "tv-h", text: "跑一圈的結果" }));
+      summary.appendChild(el("span", { class: "tv-h", text: "通過這段彎道" }));
       summary.appendChild(el("span", { class: "tv-h tv-c0", text: nameOf(state.left) }));
       summary.appendChild(el("span", { class: "tv-h tv-c1", text: nameOf(state.right) }));
       srows.forEach(function (row) {
         summary.appendChild(el("span", { class: "tv-k", text: row[0] }));
         runs.forEach(function (run, i) { summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: row[1](run.r, run.par) })); });
+      });
+      // 每一段：平均甩尾角／平均速度
+      summary.appendChild(el("span", { class: "tv-h tv-sum-sub", text: "每一段的平均甩尾角／平均速度" }));
+      T.phases.forEach(function (ph, j) {
+        summary.appendChild(el("span", { class: "tv-k tv-ph-label tv-ph-" + ph.kind, text: ph.label + (ph.kind === "entry" ? "（" + ph.dir + "彎）" : "") }));
+        runs.forEach(function (run, i) {
+          var q = run.r.stats.phases[j];
+          summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: q ? (q.beta / D2R).toFixed(0) + "°／" + (q.v * 3.6).toFixed(1) : "—" }));
+        });
       });
       var v0 = valuesOf(state.left), v1 = valuesOf(state.right);
       same.textContent = JSON.stringify(v0) === JSON.stringify(v1)
@@ -436,7 +499,7 @@
       });
       return { n: n, off: off };
     }
-    function lapText(x) { return x ? x.toFixed(2) + " s" : "沒跑完"; }
+    function lapText(x) { return x ? x.toFixed(2) + " s" : "沒通過"; }
     function syncInfo() {
       sync.textContent = "";
       ["left", "right"].forEach(function (key, i) {
@@ -446,11 +509,11 @@
         sync.appendChild(el("p", { class: "tv-sync-line tv-c" + i, text: txt }));
         // 設定和上一次不同（例如剛在設定頁改完回來）：標出重跑後的圈速
         var sig = JSON.stringify(valuesOf(which)), last = LAST[key];
-        if (last && last.which === which && last.sig !== sig) {
-          sync.appendChild(el("p", { class: "tv-flash", text: color + "色車用新的設定重跑了：圈速 " + lapText(last.lap) + " → " + lapText(runs[i].r.lap) +
+        if (last && last.which === which && last.scene === scene && last.sig !== sig) {
+          sync.appendChild(el("p", { class: "tv-flash", text: color + "色車用新的設定重跑了：通過時間 " + lapText(last.lap) + " → " + lapText(runs[i].r.lap) +
             "，彎中平均甩尾角 " + (last.beta / D2R).toFixed(1) + "° → " + (runs[i].r.stats.betaAvg / D2R).toFixed(1) + "°" }));
         }
-        LAST[key] = { which: which, sig: sig, lap: runs[i].r.lap, beta: runs[i].r.stats.betaAvg };
+        LAST[key] = { which: which, sig: sig, scene: scene, lap: runs[i].r.lap, beta: runs[i].r.stats.betaAvg };
       });
       if (state.left !== "current" && state.right !== "current") {
         var cur = JSON.stringify(api.values());
@@ -488,14 +551,18 @@
       return fr[i];
     }
 
-    function frame(t) {
+    // snap：鏡頭直接對準（逐格前進後退時用），不做平滑跟隨
+    function frame(t, snap) {
       var fs = runs.map(function (run) { return at(run.r, t); });
-      // 胎痕：後輪中心的軌跡，每台車最多留 2.5 秒
-      runs.forEach(function (run, i) {
-        var f = fs[i], b = run.par.b * CM;
-        var q = k.iso([f.x * CM - Math.cos(f.yaw) * b, f.y * CM - Math.sin(f.yaw) * b, 0.3], P);
-        if (Math.abs(f.beta) > 0.12) run.marks.push(q); else if (run.marks.length) run.marks.push(null);
-        if (run.marks.length > 75) run.marks.splice(0, run.marks.length - 75);
+      // 胎痕：後輪中心的軌跡，取到這一格為止的最近 2.5 秒（75 格），往回退一格時胎痕也跟著退
+      runs.forEach(function (run) {
+        var fr = run.r.frames, i1 = Math.min(fr.length - 1, Math.max(0, Math.floor(t * 30))), b = run.par.b * CM;
+        run.marks = [];
+        for (var j = Math.max(0, i1 - 74); j <= i1; j++) {
+          var f = fr[j];
+          if (Math.abs(f.beta) > 0.12) run.marks.push(k.iso([f.x * CM - Math.cos(f.yaw) * b, f.y * CM - Math.sin(f.yaw) * b, 0.3], P));
+          else if (run.marks.length) run.marks.push(null);
+        }
       });
       var full = VW / (k.iso([360, 0, 0], P)[0] - k.iso([0, 0, 0], P)[0]) / 1.2;
       views.forEach(function (view) {
@@ -516,6 +583,7 @@
           var spread = Math.max(Math.abs(pts[0][0] - pts[1][0]) / VW, Math.abs(pts[0][1] - pts[1][1]) / VH);
           z = clamp(Math.min(full, 0.7 / Math.max(spread, 0.01)), 1, full);
         }
+        if (snap) view.camState = null;
         var cs = view.camState || (view.camState = { x: cx, y: cyy, z: z });
         cs.x += (cx - cs.x) * 0.18;
         cs.y += (cyy - cs.y) * 0.18;
@@ -529,7 +597,7 @@
         ROWS.forEach(function (row, j) { liveCells[j][i].textContent = row[1](f); });
       });
       susFrame(fs, t);
-      clockText.textContent = t.toFixed(1) + " s";
+      clockText.textContent = paused ? t.toFixed(2) + " s · 第 " + Math.floor(t * 30) + " 格" : t.toFixed(1) + " s";
     }
 
     // 動畫：兩台車同一個時鐘，都跑完一圈後停 1 秒再從頭開始
@@ -541,22 +609,57 @@
       var dt = prev ? Math.min(0.1, (now - prev) / 1000) : 0;
       prev = now;
       clock += dt * rate;
-      if (clock > endTime()) { clock = 0; runs.forEach(function (r) { r.marks = []; }); views.forEach(function (v) { v.camState = null; }); }
+      if (clock > endTime()) { clock = 0; views.forEach(function (v) { v.camState = null; }); }
       frame(clock);
       raf = root.requestAnimationFrame(tick);
     }
     function play() { if (!raf && !paused && visible) { prev = 0; raf = root.requestAnimationFrame(tick); } }
-    playBtn.addEventListener("click", function () { paused = !paused; playBtn.textContent = paused ? "播放" : "暫停"; play(); });
+    // 暫停時才出現的逐格按鈕：一格是 1/30 秒（模擬輸出的間隔），按住會連續走
+    function lastIdx() { return Math.max.apply(null, runs.map(function (r) { return r.r.frames.length - 1; })); }
+    function step(n) {
+      var i = clamp(Math.floor(clock * 30 + 1e-6) + n, 0, lastIdx());
+      clock = i / 30 + 1e-4;
+      frame(clock, true);
+    }
+    function stepButton(text, label, n) {
+      var timer = null, repeat = null, held = false;
+      function stop() { clearTimeout(timer); clearInterval(repeat); timer = repeat = null; }
+      var b = el("button", { type: "button", class: "btn btn-small tv-step-btn", "aria-label": label, text: text });
+      b.addEventListener("pointerdown", function (e) {
+        if (e.button) return;
+        held = false;
+        timer = setTimeout(function () { held = true; step(n); repeat = setInterval(function () { step(n); }, 70); }, 400);
+      });
+      ["pointerup", "pointerleave", "pointercancel"].forEach(function (type) { b.addEventListener(type, stop); });
+      b.addEventListener("click", function () { if (held) { held = false; return; } step(n); });
+      b.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+      return b;
+    }
+    var stepRow = el("div", { class: "cp-timeline tv-step" }, [
+      stepButton("−10", "退 10 格", -10), stepButton("‹ 退一格", "退一格", -1),
+      stepButton("進一格 ›", "進一格", 1), stepButton("+10", "進 10 格", 10)
+    ]);
+    function setPaused(v) {
+      paused = v;
+      playBtn.textContent = paused ? "播放" : "暫停";
+      stepRow.hidden = !paused;
+      if (paused) frame(clock, false); else play();
+    }
+    playBtn.addEventListener("click", function () { setPaused(!paused); });
     speedBtn.addEventListener("click", function () { rate = rate === 1 ? 0.35 : 1; speedBtn.textContent = rate === 1 ? "慢動作" : "正常速度"; });
     if (reduce) playBtn.textContent = "播放";
+    stepRow.hidden = !paused;
 
     var figure = el("figure", { class: "iso c3 tv" }, [
-      el("div", { class: "c3-head" }, [el("span", { class: "c3-fig", text: "賽道模擬 · 兩組設定同場" }), clockText]),
+      el("div", { class: "c3-head" }, [el("span", { class: "c3-fig", text: "彎道模擬 · 兩組設定同場" }), clockText]),
+      sceneBox,
+      sceneNote,
       pickers,
       sync,
       same,
       stageBox,
       el("div", { class: "cp-timeline" }, [playBtn, speedBtn, modeBox]),
+      stepRow,
       sus.box,
       live,
       summary,
@@ -565,8 +668,9 @@
         el("summary", { text: "這是怎麼算的（簡化模型，參數多為估計）" }),
         el("ul", { class: "fold-list" }, SIM.NOTES.concat([
           "兩台車用同一個駕駛，不會因應車子調整操作方式；真人會修正，所以差異會比實際開時明顯，出界或打轉代表「這組設定讓同樣的操作變得不好開」，不代表一定開不了",
-          "車身側傾與點頭在圖上放大 " + ATT + " 倍、懸吊即時圖的行程放大 " + SUS_AMP + " 倍才看得出來，數據表與圖下的數字是實際算出來的值（mm）",
-          "賽道是自己設計的室內甩尾場（塑膠地磚，全長約 " + T.length.toFixed(0) + " m、寬 " + T.width + " m），不是特定場地"
+          "車身側傾與點頭在圖上放大 " + ATT + " 倍、懸吊即時圖的車高與行程放大 " + SUS_AMP + " 倍才看得出來，數據表與圖下的數字是實際算出來的值（mm）",
+          "彎道是自己設計的（塑膠地磚，路寬 " + T.width + " m），不是特定場地；每一種都是直線約 4 m 進彎、出彎後再約 3 m。入彎從彎前 1 m 算到曲率接近最大，彎中是曲率最大的一段，出彎算到曲率退掉後 1 m",
+          "進彎前直線的車速每一種彎道不同（太慢車子會抓地過彎不會甩尾、太快會衝出去），是用原廠值掃出來的"
         ]).map(function (t) { return el("li", { text: t }); }))
       ])
     ]);

@@ -4,8 +4,10 @@
  * 位置照說明書量（見下方「車架座標」各行的頁碼），不使用 MST 的圖片與商標。
  *
  * RC3D.build(par, opt) → { svg, P, count }
+ * RC3D.closeup(p, card, api) → 編輯頁上方的局部特寫（外掛的 closeup 掛點），鏡頭對準這張卡片的部位，可以轉視角
  *   par：產品資料檔 derive() 的結果，另外加 caster、fHex、rHex（見 paramsOf）。沒有的值用原廠值
- *   opt：{ P: 投影, changed: { 部位: true } 和原廠不同的部位（畫成橘色）, hot: 部位（畫成紅色） }
+ *   opt：{ P: 投影, changed: { 部位: true } 和原廠不同的部位（畫成橘色）, hot: 部位或部位的陣列（畫成紅色）,
+ *          noBoard: true 不畫調車台 }
  *
  * 世界座標：x 往車頭、y 往車子左側、z 往上，單位 mm，原點在調車台檯面上、前後軸的中點。
  * 車架座標：方向相同，原點在兩軸中點的底盤板底面（說明書量測用的座標）；前後車高不同時整個車架
@@ -60,7 +62,8 @@
     var hot = opt && opt.hot;
     return this.items.map(function (it) {
       if (!it.part) return it.svg;
-      var cls = "c3-part" + (changed[it.part] ? " is-changed" : "") + (hot === it.part ? " is-hot" : "");
+      var isHot = Array.isArray(hot) ? hot.indexOf(it.part) >= 0 : hot === it.part;
+      var cls = "c3-part" + (changed[it.part] ? " is-changed" : "") + (isHot ? " is-hot" : "");
       return '<g class="' + cls + '" data-part="' + it.part + '">' + it.svg + "</g>";
     }).join("");
   };
@@ -215,9 +218,10 @@
       sc.put(lerp(a, b, 0.5), S(rod(P, a, b, r || 2.4, 16), { tone: tone || "mid" }), { part: part });
     }
 
-    /* ---------------- 調車台 ---------------- */
+    /* ---------------- 調車台（opt.noBoard 時不畫：網站的小圖示用，見 tools/make-icon.mjs） ---------------- */
     var B = BOARD;
-    var bsvg = '<path class="iso-halo" d="' + k.haloOf(B, -B.h - 6, B.h, P) + '"/>';
+    if (!opt.noBoard) {
+      var bsvg = '<path class="iso-halo" d="' + k.haloOf(B, -B.h - 6, B.h, P) + '"/>';
     k.corners(B, 26).sort(function (a, b) { return k.depthOf([a[0], a[1], 0], P) - k.depthOf([b[0], b[1], 0], P); }).forEach(function (q) {
       bsvg += S(k.cylinder(q[0], q[1], 8, -B.h - 6, 2, P, 28), { tone: "lo" }) + S(k.cylinder(q[0], q[1], 6, -B.h - 4, 4, P, 28), { tone: "mid" });
       bsvg += L(k.knurl(q[0], q[1], 6, -B.h - 4, -B.h, 20, P), { tone: "lo" });
@@ -242,7 +246,8 @@
     bsvg += S(k.slabOf(plate, 0, 0.8, P, 3), { tone: "lo" }) + L(k.planOutline(k.insetPlan(plate, 1.2), 0.8, P), { tone: "faint" });
     bsvg += L(k.lineOnTop([plate.x + 3, plate.y + 2.5], [plate.x + 26, plate.y + 2.5], 0.8, P) + k.lineOnTop([plate.x + 3, plate.y + 4.5], [plate.x + 19, plate.y + 4.5], 0.8, P), { tone: "lo", free: true });
     sc.put([0, 0, -100], bsvg, { layer: 0 });
-    sc.put([0, 0, -99], '<path class="iso-halo" d="' + k.haloOf({ x: xr - 50, y: -92, w: WB + 110, d: 184, r: 30 }, 0, 3, P) + '"/>', { layer: 0 });
+      sc.put([0, 0, -99], '<path class="iso-halo" d="' + k.haloOf({ x: xr - 50, y: -92, w: WB + 110, d: 184, r: 30 }, 0, 3, P) + '"/>', { layer: 0 });
+    }
 
     /* ---------------- 底盤板（碳纖下底盤，p.3、p.14） ---------------- */
     var plateRing = [[-150, -52], [-34, -52], [-26, -34], [144, -34], [150, -28], [150, 28], [144, 34], [-26, 34], [-34, 52], [-150, 52], [-155, 47], [-155, -47]];
@@ -685,15 +690,178 @@
     return el("div", { class: "c3-stack" }, [box, track, corner]);
   }
 
+  /* ---------- 編輯頁的局部特寫：鏡頭對準這張卡片的部位，可以轉視角 ---------- */
+
+  // 鏡頭要框住的範圍（世界座標 mm）：前軸、後軸、車身中段、整台車
+  var FOCUS = {
+    front: { x: 84, y: -138, w: 92, d: 276, z0: 0, z1: 78 },
+    rear: { x: -176, y: -124, w: 92, d: 248, z0: 0, z1: 78 },
+    mid: { x: -165, y: -62, w: 250, d: 124, z0: 0, z1: 82 },
+    all: { x: -176, y: -126, w: 352, d: 252, z0: 0, z1: 90 }
+  };
+  // 方位角：0 從車頭看、90 從車子左側看、180 從車尾看、270 從右側看
+  var CARD_VIEW = {
+    steering: ["front", 30, 46], wheels: ["all", 40, 30], front_upright: ["front", 28, 22], front_damper: ["front", 36, 24],
+    front_sus: ["front", 28, 22], front_mount: ["front", 34, 40], links: ["all", 40, 50],
+    power: ["mid", 60, 38], drivetrain: ["rear", 120, 34], rear_diff: ["rear", 150, 40],
+    rear_damper: ["rear", 150, 24], rear_upright: ["rear", 152, 22], rear_sus: ["rear", 152, 22], rear_mount: ["rear", 146, 40],
+    info: ["all", 40, 30], upgrades: ["all", 40, 30]
+  };
+  // 有些欄位換一個角度最看得清楚：外傾角從正前（後）方、前束從上方、後傾角與車高從側面
+  var FIELD_VIEW = [
+    [/^f_camber$/, "front", 0, 6], [/^r_camber$/, "rear", 180, 6],
+    [/^f_toe$/, "front", 0, 82], [/^r_toe$/, "rear", 180, 82],
+    [/^caster$/, "front", 90, 6], [/^f_ride_height$/, "all", 90, 6], [/^r_ride_height$/, "all", 90, 6],
+    [/^(f|r)_arm_shim_/, "all", 90, 40],
+    [/^(f_hub_spacer|f_hex|f_offset)$/, "front", 0, 10], [/^(r_hex|r_offset|ru_spacer)$/, "rear", 180, 10],
+    [/^(motor_mode|spur|pinion|gear_mode)$/, "rear", 110, 40], [/^(battery_type|esc_pos)$/, "mid", 70, 30]
+  ];
+
+  function closeup(p, card, api) {
+    var W = 360, H = 200;
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "iso-svg c3-svg c3-close-svg");
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("role", "img");
+    var cv = CARD_VIEW[card.id] || ["all", 40, 30];
+    var cam = { focus: cv[0], az: cv[1], el: cv[2] }, home = { focus: cv[0], az: cv[1], el: cv[2] };
+    var itemId = null;
+    var hotParts = Object.keys(PART_CARD).filter(function (part) { return PART_CARD[part] === card.id; });
+    if (card.id === "front_mount") hotParts = ["front-mount"];
+    if (card.id === "rear_mount") hotParts = ["rear-mount"];
+    var hover = null;
+
+    var label = el("span", { class: "c3-close-label" });
+    function btn(text, title, fn) {
+      var b = el("button", { type: "button", class: "btn-small c3-close-btn", "aria-label": title, title: title, text: text });
+      b.addEventListener("click", fn);
+      return b;
+    }
+    var zoomBtn = btn("全車", "局部與全車切換", function () { cam.focus = cam.focus === "all" ? (home.focus === "all" ? "front" : home.focus) : "all"; sync(); });
+    var node = el("figure", { class: "iso c3 c3-close" }, [
+      el("div", { class: "c3-close-view" }, [svg, el("div", { class: "c3-close-top" }, [label, zoomBtn])]),
+      el("div", { class: "c3-close-bar" }, [
+        btn("⟲", "往左轉 45°", function () { cam.az = (cam.az + 45) % 360; sync(); }),
+        btn("⟳", "往右轉 45°", function () { cam.az = (cam.az + 315) % 360; sync(); }),
+        el("span", { class: "c3-close-hint", text: "左右滑動可以轉" }),
+        btn("▲", "從高一點看", function () { cam.el = Math.min(85, cam.el + 15); sync(); }),
+        btn("▼", "從低一點看", function () { cam.el = Math.max(4, cam.el - 15); sync(); }),
+        btn("重設", "回到這一項預設的角度", function () { cam.focus = home.focus; cam.az = home.az; cam.el = home.el; sync(); })
+      ])
+    ]);
+
+    var queued = 0;
+    function draw() {
+      queued = 0;
+      var P = k.fitProjection(k.boxCorners(FOCUS[cam.focus], FOCUS[cam.focus].z0, FOCUS[cam.focus].z1), W, H, { pad: 6, azimuth: cam.az, elevation: cam.el });
+      var hot = hover ? [hover] : hotParts;
+      svg.innerHTML = build(paramsOf(p, api.values()), { P: P, changed: changedParts(p, api), hot: hot }).svg;
+      zoomBtn.textContent = cam.focus === "all" ? "局部" : "全車";
+      say();
+    }
+    function sync() { if (!queued) queued = root.requestAnimationFrame(draw); }
+    function say() {
+      var it = itemId && itemOf(itemId);
+      var vals = api.values();
+      label.textContent = it ? it.name + " " + api.pretty(it, vals[it.id]) : card.name;
+    }
+    function itemOf(id) {
+      var hit = null;
+      (p.groups || []).forEach(function (g) { g.items.forEach(function (it) { if (it.id === id) hit = it; }); });
+      return hit;
+    }
+
+    // 換到另一個欄位時，鏡頭換成那個欄位最看得清楚的角度（沒有指定的欄位維持目前的角度）
+    node.rcFocus = function (it) {
+      var id = it && it.id;
+      if (id === itemId) return;
+      itemId = id;
+      var fv = null;
+      FIELD_VIEW.forEach(function (f) { if (!fv && id && f[0].test(id)) fv = f; });
+      if (fv) { cam.focus = fv[1]; cam.az = fv[2]; cam.el = fv[3]; home = { focus: fv[1], az: fv[2], el: fv[3] }; }
+      draw();
+    };
+
+    // 左右滑動轉方位角；上下滑動留給頁面捲動
+    var drag = null;
+    svg.addEventListener("pointerdown", function (e) { drag = { x: e.clientX, az: cam.az, moved: false, id: e.pointerId }; });
+    svg.addEventListener("pointermove", function (e) {
+      if (!drag || e.pointerId !== drag.id) return;
+      var dx = e.clientX - drag.x;
+      if (Math.abs(dx) > 6) drag.moved = true;
+      if (!drag.moved) return;
+      cam.az = ((drag.az - dx * 0.6) % 360 + 360) % 360;
+      sync();
+    });
+    ["pointerup", "pointercancel", "pointerleave"].forEach(function (type) {
+      svg.addEventListener(type, function () { if (drag) setTimeout(function () { drag = null; }, 0); });
+    });
+    // 點零件：換到那個零件的卡片（這張卡片自己的零件就不動）
+    svg.addEventListener("click", function (e) {
+      if (drag && drag.moved) return;
+      var g = e.target.closest && e.target.closest("[data-part]");
+      var to = g && PART_CARD[g.getAttribute("data-part")];
+      if (to && to !== card.id && (p.cards || []).some(function (c) { return c.id === to; })) api.open(to);
+    });
+    svg.addEventListener("pointerover", function (e) {
+      if (drag && drag.moved) return;
+      var g = e.target.closest && e.target.closest("[data-part]");
+      var part = g ? g.getAttribute("data-part") : null;
+      if (part === hover || (part && PART_CARD[part] === card.id)) return;
+      hover = part;
+      sync();
+    });
+    svg.addEventListener("pointerleave", function () { if (hover) { hover = null; sync(); } });
+
+    api.onChange(sync);
+    svg.setAttribute("aria-label", "MST RMX 4 GT 的立體圖，鏡頭對準「" + card.name + "」，照目前的設定畫");
+    draw();
+    return node;
+  }
+
+  /* ---------- 總覽頁「俯視」模式的車圖：從正上方偏一點看（車頭朝上），不畫調車台 ---------- */
+
+  function topview(p, api) {
+    var W = 180, H = 330;
+    var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "iso-svg c3-svg c3-top-svg");
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "MST RMX 4 GT 車架的俯視立體圖，照目前的設定畫；點零件開啟對應的卡片");
+    var P = k.fitProjection(k.boxCorners(FOCUS.all, FOCUS.all.z0, FOCUS.all.z1), W, H, { pad: 2, azimuth: 180, elevation: 72 });
+    var hover = null;
+    function draw() {
+      svg.innerHTML = build(paramsOf(p, api.values()), { P: P, changed: changedParts(p, api), hot: hover, noBoard: true }).svg;
+    }
+    svg.addEventListener("click", function (e) {
+      var g = e.target.closest && e.target.closest("[data-part]");
+      var card = g && PART_CARD[g.getAttribute("data-part")];
+      if (card && (p.cards || []).some(function (c) { return c.id === card; })) api.open(card);
+    });
+    svg.addEventListener("pointerover", function (e) {
+      var g = e.target.closest && e.target.closest("[data-part]");
+      var part = g ? g.getAttribute("data-part") : null;
+      if (part !== hover) { hover = part; draw(); }
+    });
+    svg.addEventListener("pointerleave", function () { if (hover) { hover = null; draw(); } });
+    api.onChange(draw);
+    draw();
+    return el("div", { class: "iso c3 c3-top" }, [svg]);
+  }
+
   // 共用的零件與尺寸（給其他外掛畫圖用）
   var parts = { wheel: wheel, coil: coil, slabAny: slabAny, block: block, rod: rod, ball: ball, frame: frame, rotAxis: rotAxis, path: path, TIRE: TIRE, XF: XF };
-  var api = { build: build, projection: projection, mount: mount, BASE: BASE, parts: parts, paramsOf: paramsOf };
+  var api = { build: build, projection: projection, mount: mount, closeup: closeup, topview: topview, BASE: BASE, parts: parts, paramsOf: paramsOf };
   root.RC3D = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root.document) {
     (root.RC_PLUGINS = root.RC_PLUGINS || []).push({
       hasStage: function (p) { return p.id === "mst-rmx4-gt" && !!p.derive; },
-      stage: function (p, target, a) { return p.id === "mst-rmx4-gt" ? mount(p, a) : null; }
+      stage: function (p, target, a) { return p.id === "mst-rmx4-gt" ? mount(p, a) : null; },
+      // 編輯頁上方的圖：取代 js/diagram.js 的平面示意圖（使用者 2026-11-26 指示）
+      closeup: function (p, card, a) { return p.id === "mst-rmx4-gt" && p.derive ? closeup(p, card, a) : null; },
+      // 總覽頁俯視模式的車圖：取代 js/diagram.js 的平面俯視圖（使用者 2026-11-26 指示）
+      top: function (p, target, a) { return p.id === "mst-rmx4-gt" && p.derive ? topview(p, a) : null; }
     });
   }
 })(typeof window !== "undefined" ? window : globalThis);

@@ -168,3 +168,35 @@
 .tv-sus-coil { fill: none; stroke: var(--text); stroke-width: 1.1; stroke-linejoin: round; }
 .tv-sus-collar { stroke: var(--gold); stroke-width: 2; }
 .tv-sus-pin { fill: #000; stroke: var(--silver); stroke-width: 1; }
+.tv-step { padding-top: 0; }
+.tv-step[hidden] { display: none; }
+.tv-step-btn { flex: 1 1 0; min-width: 0; padding-left: 4px; padding-right: 4px; white-space: nowrap; }
+
+/* 編輯頁的立體局部特寫：圖上方疊名稱與「全車／局部」，下方疊轉視角的按鈕 */
+.c3-close-view { position: relative; }
+.c3-close-svg { display: block; width: 100%; height: auto; overflow: hidden; touch-action: pan-y; cursor: grab; }
+.c3-close-top { position: absolute; left: 6px; right: 6px; top: 6px; display: flex; align-items: center; justify-content: space-between; gap: 6px; pointer-events: none; }
+.c3-close-top > * { pointer-events: auto; }
+.c3-close-bar { display: flex; align-items: center; gap: 6px; padding: 4px 6px 6px; border-top: 1px solid var(--line); }
+.c3-close-label { padding: 2px 8px; background: rgba(0, 0, 0, 0.6); border: 1px solid var(--line); color: var(--text); font-size: 13px; font-weight: 700; }
+.c3-close-btn { min-width: 40px; min-height: 40px; padding: 0 8px; background: rgba(10, 10, 11, 0.8); font-size: 14px; }
+.c3-close-hint { flex: 1; text-align: center; font-size: 12px; color: var(--muted); text-shadow: 0 0 4px #000; }
+
+/* 總覽頁俯視模式的車圖：放在展示台（.stage-car）裡，不要 .c3 的外框與底色 */
+.c3.c3-top { width: 100%; border: 0; background: transparent; box-shadow: none; }
+.c3-top-svg { display: block; width: 100%; height: auto; }
+
+/* 彎道模擬：彎道選擇、入彎（藍）／彎中（金）／出彎（綠）的顏色，和設定理論頁的階段顏色相同 */
+.tv { --ph-entry: #7fb6ff; --ph-mid: #e3c26b; --ph-exit: #5fd39a; }
+.tv-scenes { display: flex; gap: 6px; margin: 6px 8px 0; }
+.tv-scenes .seg-btn { flex: 1 1 0; min-width: 0; padding-left: 2px; padding-right: 2px; white-space: nowrap; }
+.tv-scene-note { margin: 4px 8px 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.tv-phase { fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 10 6; opacity: 0.9; }
+.tv-phase-tick { fill: none; stroke-width: 1; stroke-dasharray: 3 5; opacity: 0.45; }
+.tv-phase.tv-ph-entry, .tv-phase-tick.tv-ph-entry { stroke: var(--ph-entry); }
+.tv-phase.tv-ph-mid, .tv-phase-tick.tv-ph-mid { stroke: var(--ph-mid); }
+.tv-phase.tv-ph-exit, .tv-phase-tick.tv-ph-exit { stroke: var(--ph-exit); }
+.tv-sum-sub { grid-column: 1 / -1; margin-top: 6px; }
+.tv-ph-label.tv-ph-entry { color: var(--ph-entry); }
+.tv-ph-label.tv-ph-mid { color: var(--ph-mid); }
+.tv-ph-label.tv-ph-exit { color: var(--ph-exit); }

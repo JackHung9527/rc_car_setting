@@ -49,6 +49,9 @@
  *   item(p, it, api)    回傳要放在該欄位下方的節點，不需要就回傳 null
  *   group(p, grp, api)  回傳要放在該群組標題下方的節點，不需要就回傳 null
  *   pin(p, card, api)   回傳要釘在編輯頁上方（示意圖後面）的節點；api.pin 為 true 表示有這個掛點
+ *   top(p, p, api)      回傳總覽頁俯視模式中間的車圖，取代 diagram.js 的平面俯視圖（例如 js/chassis3d.js 的俯視立體圖）
+ *   closeup(p, card, api) 回傳取代平面示意圖的節點（例如 js/chassis3d.js 的立體局部特寫），編輯頁的釘圖區
+ *                       改成「立體／原廠圖」兩個分頁；節點要有 rcFocus(it) 方法，使用者換到另一個欄位時呼叫
  *   card(p, card, api)  回傳要放進總覽頁卡片（摘要文字後面）的節點；卡片本身是按鈕，裡面不能再放可點的東西。
  *                       api.card 為 true 表示有這個掛點
  *   overview(p, p, api) 回傳要放在總覽頁工具列下方的節點（例如 js/traits.js 的「車輛特性」）；
@@ -79,7 +82,7 @@
   var PIN_NAMES = {
     map: "全車", "top-front": "俯視", "top-rear": "俯視", front: "正視", rear: "正視",
     side: "側視", "damper-f": "避震", "damper-r": "避震", gear: "齒輪", links: "全車", car: "位置",
-    rod: "拉桿", holes: "孔位", sheet: "原廠圖"
+    rod: "拉桿", holes: "孔位", sheet: "原廠圖", "3d": "立體"
   };
   var FIG_HEIGHT = 148;   // 原廠圖釘在上方時的高度上限（px），加上圖說和示意圖差不多高
 
@@ -748,7 +751,9 @@
   /* ---------- 編輯頁 ---------- */
 
   function renderEditor(p, card) {
-    var drawn = Diagram && p.derive && card.diagram ? card.diagram : [];
+    // 有外掛提供立體的局部特寫（js/chassis3d.js）時，用它取代 diagram.js 的平面示意圖
+    var closeup = p.derive ? pluginNodes("closeup", p, card)[0] : null;
+    var drawn = closeup ? ["3d"] : Diagram && p.derive && card.diagram ? card.diagram : [];
     var figItems = p.sheets ? itemsOf(p, card).filter(function (it) { return it.fig; }) : [];
     var kinds = drawn.concat(figItems.length ? ["sheet"] : []);
     var pin = { kind: kinds.indexOf(view.pin) >= 0 ? view.pin : kinds[0] };
@@ -770,7 +775,8 @@
       if (!pin.kind) return;
       var st = state(p);
       var at = pin.item || {};
-      var node = pin.kind === "sheet" ? drawFigure(st) : Diagram.draw(pin.kind, p.derive(st.eff), p.derive(st.fac),
+      if (pin.kind === "3d") closeup.rcFocus(pin.item);
+      var node = pin.kind === "sheet" ? drawFigure(st) : pin.kind === "3d" ? closeup : Diagram.draw(pin.kind, p.derive(st.eff), p.derive(st.fac),
         { hot: at.hot || card.hot, active: at.part, caption: at.hot ? at.name : "" });
       // 還是同一張原廠圖：上面的記號已經換好，不要拆掉重放，翻轉的動畫才不會被打斷
       if (node === pinBox.firstChild) return;
@@ -893,22 +899,21 @@
       var order = ["t1", "t2", "l1", "r1", "l2", "r2", "l3", "r3", "l4", "r4", "l5", "r5", "b1", "b2"];
       var listed = order.map(slot).filter(function (n) { return n; });
       var others = cards.filter(function (c) { return !used[c.id]; }).map(function (c) { return cardButton(p, c); });
-      return el("div", { class: "stage stage-3d" }, [toggle, alt, el("div", { class: "card-grid" }, listed.concat(others)),
-        el("div", { class: "stage-side" }, [diagramBox(p, "side")])]);
+      return el("div", { class: "stage stage-3d" }, [toggle, alt, el("div", { class: "card-grid" }, listed.concat(others))]);
     }
     var stage = el("div", { class: "stage" }, [
       toggle,
       el("div", { class: "stage-row" }, [slot("t1"), slot("t2")]),
       el("div", { class: "stage-mid" }, [
         el("div", { class: "stage-col" }, ["l1", "l2", "l3", "l4", "l5"].map(slot)),
-        el("div", { class: "stage-car" }, [diagramBox(p, "map")]),
+        el("div", { class: "stage-car" }, [pluginNodes("top", p, p)[0] || diagramBox(p, "map")]),
         el("div", { class: "stage-col" }, ["r1", "r2", "r3", "r4", "r5"].map(slot))
       ]),
       el("div", { class: "stage-row" }, [slot("b1"), slot("b2")])
     ]);
     var rest = cards.filter(function (c) { return !used[c.id]; });
     if (rest.length) stage.appendChild(el("div", { class: "card-grid" }, rest.map(function (c) { return cardButton(p, c); })));
-    stage.appendChild(el("div", { class: "stage-side" }, [diagramBox(p, "side")]));
+    // 總覽頁下方原本有一張側視圖（車高、後傾角、軸距），使用者 2026-11-26 說不需要了；編輯頁釘在上方的側視圖照留
     return stage;
   }
 

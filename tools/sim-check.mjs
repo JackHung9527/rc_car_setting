@@ -1,5 +1,6 @@
-// 在 Node 裡跑賽道模擬（js/tracksim.js）：原廠值與幾組變化各跑一圈，印出圈速、極速、甩尾角、偏離中心線，
-// 並畫一張俯視的路線圖（HTML）。調整模型或駕駛規則後要跑，確認每一組都跑得完一圈、不會衝出賽道。
+// 在 Node 裡跑賽道模擬（js/tracksim.js）：每一種彎道，原廠值與幾組變化各跑一次，印出通過時間、
+// 入彎／彎中／出彎的平均甩尾角、最大偏離中心線，並可畫一張俯視的路線圖（HTML）。
+// 調整模型、駕駛規則或彎道之後要跑：原廠值在每一種彎道都要甩起來而且不出界。
 // 用法：node tools/sim-check.mjs [輸出.html]
 import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -21,38 +22,48 @@ const CASES = [
   ["前外傾 5°", { f_camber: "5" }],
   ["前外傾 15°", { f_camber: "15" }],
   ["後彈簧硬 9 級", { rd_spring_rate: "9" }],
+  ["後彈簧軟 1 級", { rd_spring_rate: "1" }],
   ["前彈簧硬 9 級", { fd_spring_rate: "9" }],
   ["馬達齒 30T", { pinion: "30" }],
   ["後束 3°", { r_toe: "3" }],
-  ["一般電池＋ESC 底板", { battery_type: "一般 26 mm", esc_pos: "底板" }],
   ["車高 前 12 後 8", { f_ride_height: "12", r_ride_height: "8" }]
 ];
+const deg = (x) => (x / Math.PI * 180).toFixed(0);
 
-const T = SIM.track();
 let bad = 0;
-const runs = CASES.map(([name, diff]) => {
-  const par = SIM.params({ ...factory, ...diff });
-  const t0 = performance.now();
-  const r = SIM.run(par);
-  const ms = performance.now() - t0;
-  const s = r.stats;
-  // 原廠一定要穩穩跑完一圈；其他變化出界或打轉是模型給出的結果，只標示不算失敗
-  const out = s.maxOff > T.width / 2;
-  if (name === "原廠" && (!r.lap || s.crashed || out)) bad++;
-  console.log(`${!r.lap || s.crashed ? "✗ " : out ? "! " : "  "}${name.padEnd(16)} 圈速 ${r.lap ? r.lap.toFixed(2) : "—"} s  極速 ${(s.vmax * 3.6).toFixed(1)} km/h  彎中平均甩尾角 ${(s.betaAvg / Math.PI * 180).toFixed(1)}°  最大 ${(s.betaMax / Math.PI * 180).toFixed(1)}°  最大偏離 ${s.maxOff.toFixed(2)} m  重心 x ${par.xcg.toFixed(0)} z ${par.zcg.toFixed(0)} mm  ${ms.toFixed(0)} ms`);
-  return { name, r };
+const plots = [];
+SIM.SCENE_ORDER.forEach((name) => {
+  const T = SIM.track(name);
+  console.log(`== ${T.scene.name}（${T.scene.note}，直線 ${T.scene.v} m/s，全長 ${T.length.toFixed(1)} m）  ${T.phases.map((ph) => ph.label).join("／")}`);
+  const runs = CASES.map(([label, diff]) => {
+    const r = SIM.run(SIM.params({ ...factory, ...diff }), { track: name });
+    const s = r.stats, out = s.maxOff > T.width / 2;
+    const phases = s.phases.map((q) => (q ? deg(q.beta) + "°" : "—")).join(" ");
+    // 原廠一定要通過、不出界，而且彎中有甩起來（10° 以上）；其他變化出界只標示
+    const mids = s.phases.filter((q, i) => q && T.phases[i].kind === "mid");
+    const drift = mids.length && mids.every((q) => q.beta > 10 / 180 * Math.PI);
+    if (label === "原廠" && (!r.lap || s.crashed || out || !drift)) bad++;
+    console.log(`${!r.lap || s.crashed ? "✗ " : out ? "! " : "  "}${label.padEnd(14)} 通過 ${r.lap ? r.lap.toFixed(2) : "—"} s  甩尾角 ${phases}  最大偏離 ${s.maxOff.toFixed(2)} m`);
+    return { label, r };
+  });
+  plots.push({ T, runs });
 });
-console.log(`賽道全長 ${T.length.toFixed(1)} m，寬 ${T.width} m；${bad ? "原廠值沒有穩穩跑完一圈，要調模型或駕駛" : "原廠值穩穩跑完一圈"}（✗ 沒跑完、! 出界）`);
+console.log(bad ? `原廠值有 ${bad} 種彎道沒有穩穩甩過去，要調模型、駕駛或彎道的車速` : "原廠值每一種彎道都穩穩甩過去（✗ 沒通過、! 出界）");
 
 const out = process.argv[2];
 if (out) {
-  const sc = 40, ox = 300, oy = 340;
-  const X = (x) => (ox + x * sc).toFixed(1), Y = (y) => (oy - y * sc).toFixed(1);
-  const edge = (side) => "M" + T.pts.map((q) => `${X(q.x - Math.sin(q.h) * side * T.width / 2)} ${Y(q.y + Math.cos(q.h) * side * T.width / 2)}`).join("L") + "Z";
   const colors = ["#fff", "#7fb2ff", "#ff8a1f", "#6be0a0", "#ff6b6b", "#e3c26b", "#c084fc", "#22d3ee", "#a3a3a3"];
-  const lines = runs.map(({ r }, i) => `<path d="M${r.frames.map((f) => `${X(f.x)} ${Y(f.y)}`).join("L")}" fill="none" stroke="${colors[i]}" stroke-width="1.2"/>`).join("");
-  const legend = runs.map(({ name }, i) => `<text x="10" y="${16 + i * 14}" fill="${colors[i]}" font-size="12">${name}</text>`).join("");
-  writeFileSync(out, `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#111"><svg width="800" height="440" viewBox="0 0 800 440"><path d="${edge(1)}" fill="none" stroke="#555"/><path d="${edge(-1)}" fill="none" stroke="#555"/>${lines}${legend}</svg>`);
+  const svgs = plots.map(({ T, runs }) => {
+    const xs = T.pts.map((q) => q.x), ys = T.pts.map((q) => q.y);
+    const x0 = Math.min(...xs) - 2, x1 = Math.max(...xs) + 2, y0 = Math.min(...ys) - 2, y1 = Math.max(...ys) + 2;
+    const sc = 360 / Math.max(x1 - x0, y1 - y0);
+    const X = (x) => ((x - x0) * sc).toFixed(1), Y = (y) => ((y1 - y) * sc).toFixed(1);
+    const edge = (side) => "M" + T.pts.map((q) => `${X(q.x - Math.sin(q.h) * side * T.width / 2)} ${Y(q.y + Math.cos(q.h) * side * T.width / 2)}`).join("L");
+    const lines = runs.map(({ r }, i) => `<path d="M${r.frames.map((f) => `${X(f.x)} ${Y(f.y)}`).join("L")}" fill="none" stroke="${colors[i]}" stroke-width="1.2"/>`).join("");
+    return `<svg width="380" height="380" viewBox="0 0 380 380"><text x="6" y="14" fill="#fff" font-size="12">${T.scene.name}</text><path d="${edge(1)}" fill="none" stroke="#555"/><path d="${edge(-1)}" fill="none" stroke="#555"/>${lines}</svg>`;
+  }).join("");
+  const legend = CASES.map(([label], i) => `<span style="color:${colors[i]};margin-right:10px">${label}</span>`).join("");
+  writeFileSync(out, `<!doctype html><meta charset="utf-8"><body style="margin:0;background:#111;font:12px Arial"><div>${legend}</div>${svgs}</body>`);
   console.log(out);
 }
 process.exitCode = bad ? 1 : 0;
