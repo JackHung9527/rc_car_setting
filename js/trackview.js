@@ -43,11 +43,11 @@
 
   /* ---------- 靜態：場地、賽道、路肩 ---------- */
 
-  // opt.center：入彎／彎中／出彎的色線畫在路面中線上（理論頁的兩車比較用自己的行車線）；
-  // 沒有的話畫在模擬的行車線上（tracksim 的 lx／ly：外側進彎、彎中貼內側、外側出彎）
+  // opt.center（理論頁的兩車比較）：入彎／彎中／出彎畫成路面中線上的色線與橫過路面的細線；
+  // 沒有的話（設定頁的彎道模擬）把那一段路面淡淡塗上顏色，不畫線（駕駛瞄的行車線畫出來會和車子實際走的對不上，看起來像一條亂彎的線）
   function venue(P, T, opt) {
-    var onLine = !(opt && opt.center) && T.pts[0].lx != null;
-    function lp(q) { return onLine ? [q.lx * CM, q.ly * CM, 0.4] : [q.x * CM, q.y * CM, 0.4]; }
+    var bands = !(opt && opt.center);
+    function lp(q) { return [q.x * CM, q.y * CM, 0.4]; }
     var xs = T.pts.map(function (p) { return p.x; }), ys = T.pts.map(function (p) { return p.y; });
     var pad = 2.2;
     var B = { x: (Math.min.apply(null, xs) - pad) * CM, y: (Math.min.apply(null, ys) - pad) * CM, r: 30 };
@@ -81,11 +81,15 @@
     }
     out += across(T.pts[0], "hi");
     if (!T.closed) out += across(T.pts[T.pts.length - 1], "hi");
-    // 行車線（或路面中線）：直線的部分是灰色細虛線，入彎、彎中、出彎分別上色，每一段的起點畫一條橫過路面的細線
-    if (onLine) out += '<path class="tv-line" d="M' + T.pts.filter(function (q, i) { return i % 2 === 0; }).map(function (q) { return fmt(k.iso(lp(q), P)); }).join("L") + '"/>';
     (T.phases || []).forEach(function (ph) {
       var seg = T.pts.filter(function (q) { return q.s >= ph.s0 && q.s <= ph.s1; });
       if (seg.length < 2) return;
+      if (bands) {
+        var side = function (sd) { return seg.filter(function (q, i) { return i % 2 === 0 || i === seg.length - 1; }).map(function (q) {
+          return fmt(k.iso([(q.x - Math.sin(q.h) * sd * half) * CM, (q.y + Math.cos(q.h) * sd * half) * CM, 0.3], P)); }); };
+        out += '<path class="tv-band tv-ph-' + ph.kind + '" d="M' + side(1).join("L") + "L" + side(-1).reverse().join("L") + 'Z"/>';
+        return;
+      }
       out += '<path class="tv-phase tv-ph-' + ph.kind + '" d="M' + seg.filter(function (q, i) { return i % 2 === 0 || i === seg.length - 1; }).map(function (q) { return fmt(k.iso(lp(q), P)); }).join("L") + '"/>';
       var a = seg[0];
       out += '<path class="tv-phase-tick tv-ph-' + ph.kind + '" d="' + k.segment([(a.x - Math.sin(a.h) * half) * CM, (a.y + Math.cos(a.h) * half) * CM, 0.4], [(a.x + Math.sin(a.h) * half) * CM, (a.y - Math.cos(a.h) * half) * CM, 0.4], P) + '"/>';
@@ -360,7 +364,7 @@
       ctlBox.appendChild(seg);
       ctlBox.appendChild(el("p", { class: "tv-ctl-note", text: drive === "same"
         ? "藍車由駕駛開，橘車照藍車的方向盤、油門、煞車一步一步重播，差別只來自設定。甩尾要靠一直反打才穩得住，所以兩台車上都有陀螺儀，照同一個增益自動反打；增益越低越接近完全不修正，差別越明顯，也越容易甩過頭打轉"
-        : "兩台各有一位駕駛，會依自己的車收油、補油、反打，所以路線接近，差別在甩尾角、車速與偏離行車線" }));
+        : "兩台各有一位駕駛，會依自己的車收油、補油、反打，所以路線接近，差別在甩尾角、車速與離中心線多遠" }));
       if (drive === "same") ctlBox.appendChild(stepCtl("陀螺儀增益", gyroPct + "%",
         function () { gyroPct = Math.max(0, gyroPct - 10); savePref({ gyro: gyroPct }); buildCtl(); refresh(); },
         function () { gyroPct = Math.min(100, gyroPct + 10); savePref({ gyro: gyroPct }); buildCtl(); refresh(); }, "甩過頭就調高"));
@@ -383,7 +387,7 @@
             refresh();
           } }));
       });
-      sceneNote.textContent = T.scene.note + "，以 " + (T.scene.v * 3.6).toFixed(1) + " km/h 進彎。路面上的虛線是駕駛要跑的行車線：外側進彎、彎中貼內側、外側出彎（藍是入彎、金是彎中、綠是出彎）";
+      sceneNote.textContent = T.scene.note + "，以 " + (T.scene.v * 3.6).toFixed(1) + " km/h 進彎。路面的底色：藍是入彎、金是彎中、綠是出彎";
     }
     buildScenes();
     buildCtl();
@@ -469,8 +473,8 @@
       ["油門", function (f) { return f.thr < 0 ? "煞車 " + (-f.thr * 100).toFixed(0) + "%" : (f.thr * 100).toFixed(0) + "%"; }],
       ["側傾", function (f) { return Math.abs(f.roll / D2R).toFixed(2) + "°"; }],
       ["點頭", function (f) { return (-f.pitch / D2R).toFixed(2) + "°"; }],
-      ["偏離行車線", function (f) { var ph = SIM.phaseAt(T, f.s), d = f.dl * (ph ? ph.sg : 1); return (Math.abs(f.dl) * 100).toFixed(0) + " cm" + (ph && Math.abs(f.dl) >= 0.03 ? (d > 0 ? " 往彎內" : " 往彎外") : ""); }],
-      ["偏離中心線", function (f) { return (Math.abs(f.off) * 100).toFixed(0) + " cm" + (Math.abs(f.off) > T.width / 2 ? " 出界" : ""); }]];
+      ["偏離中心線", function (f) { var ph = SIM.phaseAt(T, f.s), d = f.off * (ph ? ph.sg : 1);
+        return (Math.abs(f.off) * 100).toFixed(0) + " cm" + (Math.abs(f.off) > T.width / 2 ? " 出界" : ph && Math.abs(f.off) >= 0.03 ? (d > 0 ? " 偏彎內" : " 偏彎外") : ""); }]];
     var liveCells = [];
 
     function refresh() {
@@ -523,12 +527,12 @@
         runs.forEach(function (run, i) { summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: row[1](run.r, run.par) })); });
       });
       // 每一段：平均甩尾角／平均速度
-      summary.appendChild(el("span", { class: "tv-h tv-sum-sub", text: "每一段的平均甩尾角／平均速度／偏離行車線（往彎內＋、往彎外−，cm）" }));
+      summary.appendChild(el("span", { class: "tv-h tv-sum-sub", text: "每一段的平均甩尾角／平均速度／平均離中心線（偏彎內＋、偏彎外−，cm）" }));
       T.phases.forEach(function (ph, j) {
         summary.appendChild(el("span", { class: "tv-k tv-ph-label tv-ph-" + ph.kind, text: ph.label + (ph.kind === "entry" ? "（" + ph.dir + "彎）" : "") }));
         runs.forEach(function (run, i) {
           var q = run.r.stats.phases[j];
-          summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: q ? (q.beta / D2R).toFixed(0) + "°／" + (q.v * 3.6).toFixed(1) + "／" + (q.inward >= 0 ? "+" : "−") + Math.abs(q.inward * 100).toFixed(0) : "—" }));
+          summary.appendChild(el("span", { class: "tv-v tv-c" + i, text: q ? (q.beta / D2R).toFixed(0) + "°／" + (q.v * 3.6).toFixed(1) + "／" + (q.side >= 0 ? "+" : "−") + Math.abs(q.side * 100).toFixed(0) : "—" }));
         });
       });
       var v0 = valuesOf(state.left), v1 = valuesOf(state.right);

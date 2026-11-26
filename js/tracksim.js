@@ -57,7 +57,7 @@
     "差速器越接近鎖死（齒輪差速器的油越稠、LSD、滾珠），甩尾中內側後輪越不會空轉，牽引力越多（鎖死程度是估計）",
     "輪胎配方（PST-F／PST-R 等名稱）沒有數字可換算，兩台車用同一組輪胎抓地力",
     "駕駛：兩台車用同一套規則，跑同一條行車線（外側進彎、彎中貼內側、外側出彎；S 彎在兩彎之間沿著下一彎的外側進彎）。轉向照行車線往前看，油門照彎的半徑決定：彎中的目標車速約 2 m/s × √半徑，彎前太快就煞車（電變煞車，力量是估計）。甩尾角照入彎／彎中／出彎平順變化：入彎慢慢加到約 26°、彎中維持、出彎慢慢收回 0；甩尾中油門保持穩定（讓後輪一直空轉），角度主要靠方向盤反打控制，油門與煞車都不會瞬間切換（約 0.25 秒從全開到全煞）",
-    "駕駛會修正：設定讓車子推頭或甩尾，他就多補油或收油，所以兩台車的路線差得不多，差別主要在甩尾角、車速與偏離行車線多少（往彎內或往彎外）。用完全相同的操作重播會因為甩尾本身不穩定而亂轉，不能拿來比較"
+    "「各自駕駛」時駕駛會修正：設定讓車子推頭或甩尾，他就多補油或收油，所以兩台車的路線差得不多，差別主要在甩尾角、車速與離中心線多遠（偏彎內或偏彎外）"
   ];
 
   /* ---------- 設定 → 參數 ---------- */
@@ -546,13 +546,14 @@
     stats.replayEnd = replayEnd;
     // 每一段（入彎、彎中、出彎）的平均甩尾角、平均速度、最低速度、最大偏離
     stats.phases = T.phases.map(function (ph) {
-      var n = 0, b = 0, v = 0, vmin = Infinity, off = 0, dl = 0;
+      var n = 0, b = 0, v = 0, vmin = Infinity, off = 0, dl = 0, so = 0;
       frames.forEach(function (fr) {
         if (fr.s < ph.s0 || fr.s >= ph.s1) return;
-        n++; b += Math.abs(fr.beta); v += fr.v; vmin = Math.min(vmin, fr.v); off = Math.max(off, Math.abs(fr.off)); dl += fr.dl;
+        n++; b += Math.abs(fr.beta); v += fr.v; vmin = Math.min(vmin, fr.v); off = Math.max(off, Math.abs(fr.off)); dl += fr.dl; so += fr.off;
       });
       // dl：平均偏離行車線（m，左為正）；乘上這個彎的方向後，正的是往彎內、負的是往彎外
-      return n ? { time: n / 30, beta: b / n, v: v / n, vmin: vmin, off: off, dl: dl / n, inward: dl / n * ph.sg } : null;
+      // side：平均離中心線，乘上彎的方向（偏彎內為正）
+      return n ? { time: n / 30, beta: b / n, v: v / n, vmin: vmin, off: off, dl: dl / n, inward: dl / n * ph.sg, side: so / n * ph.sg } : null;
     });
     stats.betaAvg = stats.betaN ? stats.betaSum / stats.betaN : 0;
     stats.maxOff = maxOff;

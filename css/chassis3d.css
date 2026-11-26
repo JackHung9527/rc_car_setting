@@ -201,6 +201,10 @@
 .tv-ctl-v { min-width: 4.5em; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; }
 .tv-ctl-hint { color: var(--gold); font-size: 12px; }
 .tv .cp-diff { margin: 6px 8px 0; }
+.tv-band { stroke: none; opacity: 0.16; }
+.tv-band.tv-ph-entry { fill: var(--ph-entry); }
+.tv-band.tv-ph-mid { fill: var(--ph-mid); }
+.tv-band.tv-ph-exit { fill: var(--ph-exit); }
 .tv-line { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 4 6; opacity: 0.55; }
 .tv-phase-tick { fill: none; stroke-width: 1; stroke-dasharray: 3 5; opacity: 0.45; }
 .tv-phase.tv-ph-entry, .tv-phase-tick.tv-ph-entry { stroke: var(--ph-entry); }
