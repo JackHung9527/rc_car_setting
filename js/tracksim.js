@@ -140,9 +140,15 @@
     hairpin: { name: "髮夾彎", note: "半徑 1.5 m、轉 180°", v: 4.6, segs: [["s", 4], ["a", 1.5, 180], ["s", 3]] },
     square: { name: "直角彎", note: "半徑 2 m、轉 90°", v: 4.6, segs: [["s", 4], ["a", 2, 90], ["s", 3]] },
     sweeper: { name: "高速掃彎", note: "半徑 3.2 m、轉 120°", v: 5.6, segs: [["s", 4], ["a", 3.2, 120], ["s", 3]] },
-    s: { name: "S 彎", note: "半徑 2 m 左彎 90° 接右彎 90°", v: 4.4, segs: [["s", 4], ["a", 2, 90], ["s", 0.6], ["a", 2, -90], ["s", 3]] }
+    s: { name: "S 彎", note: "半徑 2 m 左彎 90° 接右彎 90°", v: 4.4, segs: [["s", 4], ["a", 2, 90], ["s", 0.6], ["a", 2, -90], ["s", 3]] },
+    // 使用者 2026-11-26 指示「彎的種類可以再多一點」
+    tighten: { name: "漸緊彎", note: "半徑 3.2 m 轉 60° 接半徑 1.6 m 轉 100°", v: 4.0, segs: [["s", 4], ["a", 3.2, 60], ["a", 1.6, 100], ["s", 3]] },
+    double: { name: "雙頂點彎", note: "半徑 2 m 左彎 90°、直線 1.2 m、再左彎 90°", v: 4.8, segs: [["s", 4], ["a", 2, 90], ["s", 1.2], ["a", 2, 90], ["s", 3]] },
+    uturn: { name: "大迴轉", note: "半徑 2.5 m、轉 180°", v: 4.8, segs: [["s", 4], ["a", 2.5, 180], ["s", 3]] },
+    triple: { name: "三連彎", note: "半徑 1.8 m 左 70°、右 140°、左 70°", v: 5.2, segs: [["s", 4], ["a", 1.8, 70], ["a", 1.8, -140], ["a", 1.8, 70], ["s", 3]] },
+    acute: { name: "銳角右彎", note: "半徑 1.3 m、右轉 135°", v: 4.4, segs: [["s", 4], ["a", 1.3, -135], ["s", 3]] }
   };
-  var SCENE_ORDER = ["hairpin", "square", "sweeper", "s"];
+  var SCENE_ORDER = ["hairpin", "square", "sweeper", "s", "tighten", "double", "uturn", "triple", "acute"];
 
   function track(name) {
     if (name !== "lap") name = SCENES[name] ? name : SCENE_ORDER[0];

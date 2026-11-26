@@ -355,7 +355,8 @@
 
   function renderMap() {
     var chips = {}, goalBtns = {};
-    var car = Diagram ? Diagram.map() : null;
+    // 立體的四驅房車（js/tc3d.js）；沒載入時退回平面圖
+    var car = window.RCTC3D ? window.RCTC3D.mapSvg() : Diagram ? Diagram.map() : null;
 
     function chip(slot) {
       var tp = T.topics.filter(function (t) { return t.slot === slot; })[0];
@@ -528,6 +529,14 @@
     ]);
   }
 
+  // 資料檔的圖說是照平面圖寫的（虛線、紅線、車頭在右邊），立體圖沒有這些記號：拿掉描述平面圖的句子
+  function cap3d(text) {
+    var parts = text.split(/[。]/).map(function (t) { return t.trim(); }).filter(function (t) {
+      return t && !/虛線|紅線|實線|車頭在右邊|^圖示/.test(t);
+    });
+    return parts.length ? parts.join("。") + "。立體圖的角度與高度放大過" : "立體圖的角度與高度放大過，只表達調整的方向";
+  }
+
   function renderTopic(tp, optionId) {
     var goal = view.goal ? goalIndex[view.goal] : null;
     var current = findOption(tp, optionId) || findOption(tp);
@@ -535,9 +544,21 @@
     var pinBox = el("div", { class: "dg-box" }), cap = el("p", { class: "th-cap" });
     var cards = [];
 
+    // 立體圖（js/tc3d.js）：同一種圖換調整方向時保留使用者轉過的視角
+    var viewer3d = window.RCTC3D ? window.RCTC3D.viewer({ label: tp.title + "的立體圖" }) : null, lastKind = null;
     function drawPin() {
       var kind = (current && current.view) || tp.view;
-      var svg = Diagram && kind ? Diagram.draw(kind, merge(tp.base, current && current.params, calc ? calcParams(calc) : null)) : null;
+      var params = merge(tp.base, current && current.params, calc ? calcParams(calc) : null);
+      if (viewer3d && kind) {
+        var v = window.RCTC3D.fromTheory(kind, params, tp.zone);
+        viewer3d.show(v.q, v.cam, tp.hot || [], kind === lastKind);
+        lastKind = kind;
+        if (pinBox.firstChild !== viewer3d.node) { pinBox.textContent = ""; pinBox.appendChild(viewer3d.node); }
+        cap.textContent = cap3d((current && current.cap) || tp.cap || "");
+        cap.hidden = !cap.textContent;
+        return;
+      }
+      var svg = Diagram && kind ? Diagram.draw(kind, params) : null;
       pinBox.textContent = "";
       if (svg) pinBox.appendChild(svg);
       cap.textContent = (current && current.cap) || tp.cap || "";
@@ -600,6 +621,8 @@
     }
     body.push(el("p", { class: "th-intro", text: tp.intro }));
     if (tp.only4wd) body.push(el("p", { class: "hint", text: "整理註：這是四驅車才有的零件。" }));
+    // 兩車比較：這個項目的兩個調整方向各一台車過同一段彎（js/theory-compare.js）
+    if (window.RCTheoryCompare) { var cmp = window.RCTheoryCompare.mount(tp); if (cmp) body.push(cmp); }
 
     (tp.sets || []).forEach(function (set) {
       if (set.title) body.push(el("h3", { class: "group-name", text: set.title }));

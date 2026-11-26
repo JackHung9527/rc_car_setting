@@ -850,7 +850,7 @@
   }
 
   // 共用的零件與尺寸（給其他外掛畫圖用）
-  var parts = { wheel: wheel, coil: coil, slabAny: slabAny, block: block, rod: rod, ball: ball, frame: frame, rotAxis: rotAxis, path: path, TIRE: TIRE, XF: XF };
+  var parts = { wheel: wheel, coil: coil, slabAny: slabAny, block: block, rod: rod, ball: ball, frame: frame, rotAxis: rotAxis, path: path, TIRE: TIRE, XF: XF, Scene: Scene };
   var api = { build: build, projection: projection, mount: mount, closeup: closeup, topview: topview, BASE: BASE, parts: parts, paramsOf: paramsOf };
   root.RC3D = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

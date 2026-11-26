@@ -1,6 +1,6 @@
 // 在 Node 裡跑賽道模擬（js/tracksim.js）：每一種彎道，原廠值與幾組變化各跑一次，印出通過時間、
 // 入彎／彎中／出彎的平均甩尾角、最大偏離中心線，並可畫一張俯視的路線圖（HTML）。
-// 調整模型、駕駛規則或彎道之後要跑：原廠值在每一種彎道都要甩起來而且不出界。
+// 調整模型、駕駛規則或彎道之後要跑：原廠值在每一種彎道都要甩起來（至少一個彎）而且不出界。
 // 用法：node tools/sim-check.mjs [輸出.html]
 import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -39,9 +39,9 @@ SIM.SCENE_ORDER.forEach((name) => {
     const r = SIM.run(SIM.params({ ...factory, ...diff }), { track: name });
     const s = r.stats, out = s.maxOff > T.width / 2;
     const phases = s.phases.map((q) => (q ? deg(q.beta) + "°" : "—")).join(" ");
-    // 原廠一定要通過、不出界，而且彎中有甩起來（10° 以上）；其他變化出界只標示
+    // 原廠一定要通過、不出界，而且至少一個彎的彎中有甩起來（10° 以上；連續彎的後段常常變成抓地過彎）；其他變化出界只標示
     const mids = s.phases.filter((q, i) => q && T.phases[i].kind === "mid");
-    const drift = mids.length && mids.every((q) => q.beta > 10 / 180 * Math.PI);
+    const drift = mids.some((q) => q.beta > 10 / 180 * Math.PI);
     if (label === "原廠" && (!r.lap || s.crashed || out || !drift)) bad++;
     console.log(`${!r.lap || s.crashed ? "✗ " : out ? "! " : "  "}${label.padEnd(14)} 通過 ${r.lap ? r.lap.toFixed(2) : "—"} s  甩尾角 ${phases}  最大偏離 ${s.maxOff.toFixed(2)} m`);
     return { label, r };

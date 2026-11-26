@@ -138,10 +138,18 @@
     function frameAt(p) { return { o: world(rot(p)), u: dir(rot([1, 0, 0])), v: dir(rot([0, 1, 0])), a: dir(rot([0, 0, 1])) }; }
     var mid = (a - b) / 2;
     var shell = [[-b - 8, -8.6], [-b - 9, -6.5], [-b - 9, 6.5], [-b - 8, 8.6], [a + 7, 8.6], [a + 9.5, 5.5], [a + 9.5, -5.5], [a + 7, -8.6]];
-    var body = S(G.prismOf(frameAt([0, 0, 2.6]), shell, 0, 5.2, P), { tone: "hi", lit: true });
-    var cabin = S(G.prismOf(frameAt([mid - 4, 0, 7.8]), [[-8, -6.6], [6, -5.8], [9.5, -3.4], [9.5, 3.4], [6, 5.8], [-8, 6.6]], 0, 3.8, P), { tone: "hi", lit: true });
-    var wing = [-4, 4].map(function (y) { return S(G.prismOf(frameAt([-b - 5, y, 7.8]), k.roundedPlan({ x: -0.8, y: -0.5, w: 1.6, d: 1, r: 0.3 }, 1), 0, 3, P), { tone: "mid" }); }).join("");
-    wing += S(G.prismOf(frameAt([-b - 6, 0, 10.8]), k.roundedPlan({ x: -2.6, y: -9, w: 5.2, d: 18, r: 0.6 }, 2), 0, 0.9, P), { tone: "hi", lit: true });
+    var body, cabin, wing;
+    if (par.style === "tc") {
+      // 四驅房車（設定理論頁用）：車身較矮、座艙靠中間，車尾只有一片貼在車殼上的擾流板
+      body = S(G.prismOf(frameAt([0, 0, 2.2]), shell, 0, 4.4, P), { tone: "hi", lit: true });
+      cabin = S(G.prismOf(frameAt([mid - 2, 0, 6.6]), [[-10, -6.8], [7, -6], [11, -3.6], [11, 3.6], [7, 6], [-10, 6.8]], 0, 3.2, P), { tone: "hi", lit: true });
+      wing = S(G.prismOf(frameAt([-b - 6.5, 0, 6.6]), k.roundedPlan({ x: -2, y: -8.4, w: 4, d: 16.8, r: 0.6 }, 2), 0, 1.4, P), { tone: "hi", lit: true });
+    } else {
+      body = S(G.prismOf(frameAt([0, 0, 2.6]), shell, 0, 5.2, P), { tone: "hi", lit: true });
+      cabin = S(G.prismOf(frameAt([mid - 4, 0, 7.8]), [[-8, -6.6], [6, -5.8], [9.5, -3.4], [9.5, 3.4], [6, 5.8], [-8, 6.6]], 0, 3.8, P), { tone: "hi", lit: true });
+      wing = [-4, 4].map(function (y) { return S(G.prismOf(frameAt([-b - 5, y, 7.8]), k.roundedPlan({ x: -0.8, y: -0.5, w: 1.6, d: 1, r: 0.3 }, 1), 0, 3, P), { tone: "mid" }); }).join("");
+      wing += S(G.prismOf(frameAt([-b - 6, 0, 10.8]), k.roundedPlan({ x: -2.6, y: -9, w: 5.2, d: 18, r: 0.6 }, 2), 0, 0.9, P), { tone: "hi", lit: true });
+    }
     parts.push({ key: G.dot3(world([mid, 0, 6]), V) + 2, svg: body + cabin + wing });
     parts.sort(function (p1, p2) { return p1.key - p2.key; });
     return { key: G.dot3(o, V), svg: '<g class="tv-car ' + cls + '">' + parts.map(function (q) { return q.svg; }).join("") + "</g>" };
@@ -688,5 +696,6 @@
     return figure;
   }
 
-  root.RCTrack = { mount: mount };
+  // 場地、路肩與車的畫法也給設定理論頁的兩車比較（js/theory-compare.js）用
+  root.RCTrack = { mount: mount, parts: { venue: venue, curbs: curbs, car: car } };
 })(typeof window !== "undefined" ? window : globalThis);
